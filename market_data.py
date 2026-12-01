@@ -220,8 +220,63 @@ def price_block(kw, now, code=CODE):
             return _with_avg(st, rows, 0 if today_bar else -1)
         return _with_avg(_bar_quote(rows, 0, "전 거래일 종가 (휴장)", kw, code), rows, 0)
     if today_bar:
-        return _with_avg(_bar_quote(rows, 0, "금일 종가 (정규장 마감)", kw, code), rows, 0)
+        q = _bar_quote(rows, 0, "금일 종가 (정규장 마감)", kw, code)
+        if hm >= AFTER_HOURS_START:
+            # 16:00 시간외 단일가가 시작되면 일봉(ka10081)의 현재가·거래량이 시간외 체결로 바뀐다 → 정규장 종가로 되돌림
+            q = _regular_close(kw, code, ymd, rows, q)
+        else:
+            _REG_CLOSE[(code, ymd)] = dict(q)  # 15:30~16:00 사이 값 = 정규장 종가 → 당일 고정값으로 저장
+        return _with_avg(q, rows, 0)
     return _with_avg(_bar_quote(rows, 0, "전 거래일 종가 (휴장 또는 집계 지연)", kw, code), rows, 0)
+
+
+AFTER_HOURS_START = 16 * 60  # 시간외 단일가 시작 16:00
+_REG_CLOSE = {}  # (종목코드, YYYYMMDD) -> 정규장 종가 시세 (하루 동안 변하지 않음)
+
+
+def _prev_close(rows):
+    """최신 일봉의 전일 종가. 같은 행의 전일대비(pred_pre)로 역산하고, 없으면 직전 일봉 종가."""
+    close = abs(num(rows[0]["cur_prc"]))
+    pp = num(rows[0].get("pred_pre"))
+    if pp is not None:
+        sig = str(rows[0].get("pred_pre_sig") or "")
+        neg = str(rows[0].get("pred_pre", "")).strip().startswith("-") or sig in ("4", "5")
+        base = close + abs(pp) if neg else close - abs(pp)
+        if base > 0:
+            return base
+    return abs(num(rows[1]["cur_prc"])) if len(rows) > 1 else None
+
+
+def _regular_close(kw, code, ymd, rows, q):
+    """16:00 이후: 분봉(ka10080)에서 16:00 이전 마지막 체결가를 정규장 종가로, 16:00 이후 체결량은 거래량에서 뺀다."""
+    key = (code, ymd)
+    if key in _REG_CLOSE:
+        return dict(_REG_CLOSE[key])
+    try:
+        d = kw.post("/api/dostk/chart", "ka10080", {"stk_cd": code, "tic_scope": "1", "upd_stkpc_tp": "1"})
+        bars = [b for b in (d.get("stk_min_pole_chart_qry") or [])
+                if str(b.get("cntr_tm", "")).startswith(ymd) and num(b.get("cur_prc")) is not None]
+        reg = [b for b in bars if str(b["cntr_tm"])[8:12] < "1600"]
+        if not reg:
+            raise RuntimeError(f"ka10080 당일 정규장 분봉 없음 (행 {len(bars)}개, 필드 {list(d)[:6]})")
+        last = max(reg, key=lambda b: str(b["cntr_tm"]))
+        close = abs(num(last["cur_prc"]))
+        after_vol = sum(abs(num(b.get("trde_qty")) or 0) for b in bars if str(b["cntr_tm"])[8:12] >= "1600")
+        base = _prev_close(rows)
+        day_vol = abs(num(rows[0].get("trde_qty")) or 0)
+        out = {
+            "price": f"{close:,.0f}원",
+            "ratio": pct_str((close - base) / base * 100) if base else "-",
+            "volume": f"{max(day_vol - after_vol, 0):,.0f}주",
+            "marketStatus": "금일 종가 (정규장 마감)",
+        }
+        _REG_CLOSE[key] = dict(out)
+        return out
+    except Exception as e:  # noqa: BLE001
+        print(f"[경고] {code} 정규장 종가 분봉 확인 실패, 일봉 값 사용(시간외 단일가 반영 가능): {e}", file=sys.stderr)
+        q = dict(q)
+        q["marketStatus"] = "금일 종가 (시간외 단일가 반영 가능 — 정규장 종가 확인 실패)"
+        return q
 
 
 def investor_rows(kw, ymd, code=CODE):
@@ -517,7 +572,8 @@ AI_COOLDOWN = 600  # 429 이후 10분간 AI 호출 중지
 AI_LIVE_INTERVAL = 300  # 장중 AI 재호출 최소 간격(초)
 
 
-GEMINI_MODEL_DEFAULT = "gemini-2.5-flash"
+GEMINI_MODEL_DEFAULT = "gemini-3.5-flash"
+GEMINI_MODEL_FALLBACKS = ("gemini-3.5-flash", "gemini-2.5-flash", "gemini-flash-latest")
 
 
 def _gemini_generate(client, prompt):
@@ -525,17 +581,31 @@ def _gemini_generate(client, prompt):
     모델이 thinking 설정을 지원하지 않으면 설정 없이 다시 호출."""
     from google.genai import types
 
-    model = os.environ.get("GEMINI_MODEL") or GEMINI_MODEL_DEFAULT
-    print(f"AI 요약 호출: {model}")
-    try:
-        cfg = types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_budget=0), temperature=0.2)
-        return client.models.generate_content(model=model, contents=prompt, config=cfg)
-    except Exception as e:  # noqa: BLE001
-        msg = str(e)
-        if not any(k in msg for k in ("400", "INVALID_ARGUMENT", "thinking", "Thinking")):
-            raise
-        print(f"[경고] {model} thinking 끄기 미지원 -> 기본 설정으로 재호출: {msg[:120]}", file=sys.stderr)
-        return client.models.generate_content(model=model, contents=prompt)
+    first = os.environ.get("GEMINI_MODEL") or _AI_CACHE.get("model") or GEMINI_MODEL_DEFAULT
+    models = [first] + [m for m in GEMINI_MODEL_FALLBACKS if m != first]
+    last_err = None
+    for model in models:
+        print(f"AI 요약 호출: {model}")
+        try:
+            try:
+                cfg = types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_budget=0), temperature=0.2)
+                resp = client.models.generate_content(model=model, contents=prompt, config=cfg)
+            except Exception as e:  # noqa: BLE001
+                msg = str(e)
+                if not any(k in msg for k in ("400", "INVALID_ARGUMENT", "thinking", "Thinking")):
+                    raise
+                print(f"[경고] {model} thinking 끄기 미지원 -> 기본 설정으로 재호출: {msg[:120]}", file=sys.stderr)
+                resp = client.models.generate_content(model=model, contents=prompt)
+            _AI_CACHE["model"] = model  # 성공한 모델을 다음부터 먼저 사용
+            return resp
+        except Exception as e:  # noqa: BLE001
+            msg = str(e)
+            # 모델 종료·미지원(404)일 때만 다음 모델로. 시간 초과·한도 초과는 바로 올려보낸다.
+            if not any(k in msg for k in ("404", "NOT_FOUND", "no longer available", "not supported")):
+                raise
+            print(f"[경고] {model} 사용 불가 -> 다음 모델: {msg[:120]}", file=sys.stderr)
+            last_err = e
+    raise last_err
 
 
 def ai_analysis(data):
@@ -645,13 +715,14 @@ def ai_analysis(data):
         why = _AI_CACHE.get("fail_why") or "일시 오류"
         raise RuntimeError(f"AI 요약 {why}로 잠시 중지 중 (자동 문구 사용)")
     try:
-        client = genai.Client(api_key=key, http_options={"timeout": int(os.environ.get("AI_TIMEOUT_MS") or 90000)})
+        client = genai.Client(api_key=key, http_options={"timeout": int(os.environ.get("AI_TIMEOUT_MS") or 30000)})
     except Exception:  # noqa: BLE001
         client = genai.Client(api_key=key)
     try:
         resp = _gemini_generate(client, prompt)
     except Exception as e:  # noqa: BLE001
         msg = str(e)
+        _AI_CACHE["last_error"] = f"{datetime.now(KST):%H:%M:%S} {msg[:300]}"
         if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
             _AI_CACHE["fail_until"], _AI_CACHE["fail_why"] = time.time() + AI_COOLDOWN, "한도 초과"
         elif any(k in msg for k in ("504", "DEADLINE", "503", "UNAVAILABLE", "timed out", "Timeout")):

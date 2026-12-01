@@ -640,21 +640,31 @@
 
         // AI 요약은 서버에서 백그라운드로 만들어지므로, 대기 중이면 잠시 뒤 data.json 을 다시 읽어 분석만 교체
         let aiPollTimer = null, aiPollCount = 0;
+        const AI_POLL_URL = "api/analysis";
+        function stopAiWait() {  // 대기 종료: '작성 중' 배지를 끄고 자동 문구로 고정
+            if (store.analysis && store.analysis.ai_pending) {
+                store = { ...store, analysis: { ...store.analysis, ai_pending: false } };
+                render(store);
+            }
+        }
         function scheduleAiPoll(d, first = true) {
             if (first) aiPollCount = 0;
             clearTimeout(aiPollTimer);
-            if (!d || !d.analysis || !d.analysis.ai_pending || aiPollCount >= 8) return;
+            if (!d || !d.analysis || !d.analysis.ai_pending) return;
+            if (aiPollCount >= 8) { stopAiWait(); return; }  // 최대 약 40초 대기
             aiPollTimer = setTimeout(async () => {
                 aiPollCount++;
                 try {
-                    const nd = await getJson(DATA_URL, 20000);
-                    if (nd && nd.updatedAt === store.updatedAt && nd.analysis) {
+                    // 캐시만 읽는 주소 → 폴링 때문에 시세 전체를 다시 수집하지 않음
+                    const nd = await getJson(AI_POLL_URL, 10000);
+                    if (!nd || nd.updatedAt !== store.updatedAt) { stopAiWait(); return; }  // 다른 새로고침이 끼어들면 대기 종료
+                    if (nd.analysis) {
                         store = { ...store, analysis: nd.analysis, warnings: nd.warnings };
                         render(store);
                     }
                     scheduleAiPoll(store, false);
                 } catch (e) { scheduleAiPoll(store, false); }
-            }, 6000);
+            }, 5000);
         }
 
         function render(d) {
@@ -765,24 +775,6 @@
                 ...(d.nbiNews || []).slice(0, 2),
                 ...(d.usMarketNews || []).slice(0, 1),
             ].sort((x, y) => mmdd(y.date).localeCompare(mmdd(x.date)));
-            const pubText = (n) => (n.publisher ? ` (${n.publisher})` : '');
-            const newsText = news.length
-                ? news.map((n) => `   [${mmdd(n.date)}] ${n.title}${pubText(n)}${safeUrl(n.linkUrl) ? ' ▶ ' + n.linkUrl : ''}`).join('\n')
-                : '   최근 뉴스 없음';
-            const newsHtml = news.length
-                ? news.map((n) => {
-                    const t = esc(n.title);
-                    const link = safeUrl(n.linkUrl) ? `<a href="${esc(n.linkUrl)}">${t}</a>` : t;
-                    return `<div>[${esc(mmdd(n.date))}] ${link}${esc(pubText(n))}</div>`;
-                }).join('')
-                : '<div>최근 뉴스 없음</div>';
-
-            const ana = [
-                ['회사', a.internal || nd],
-                ['업계 (코스닥 제약/NBI)', a.supply || nd],
-                ['매크로 (코스피/코스닥)', a.macro || nd],
-            ];
-
             // 첫 줄: 금일 종가 지씨셀 10,100원 (▼ 0.98%), 일거래량 54,444주
             const st = String(s.marketStatus || '');
             const label = st.includes('장중') ? '현재가' : (st.includes('금일') ? '금일 종가' : '전 거래일 종가');
@@ -791,22 +783,100 @@
             const arrow = Number.isFinite(pctNum) ? (pctNum > 0 ? '▲' : (pctNum < 0 ? '▼' : '')) : '';
             const head = `${label} 지씨셀 ${s.price || '-'} (${pctRaw ? arrow + pctRaw.replace(/^[+-]/, '') : '-'}), 일거래량 ${s.volume || '-'}`;
 
+            // ---- 주요 변동요인: 수집된 숫자로 문장 생성 (AI 요약과 무관하게 항상 같은 양식) ----
+            const sgn = (r) => { const n = parseFloat(String(r || '').replace(/,/g, '')); return Number.isFinite(n) ? Math.sign(n) : null; };
+            const pctOf = (r) => (r ? String(r) : '-');                       // "+0.41%" → deltaFmt 가 ▲0.41% 로 변환
+            const eokAbs = (x) => `${String(x || '0').replace(/^[+-]/, '').replace('억', '')}억원`;
+            const live = st.includes('장중');
+
+            // 1. 회사
+            const priceLabel = live ? '현재가' : label;
+            const c1 = `당사 ${priceLabel} ${s.price || '-'}(${pctOf(s.ratio)})으로 거래량 ${s.volume || '-'}를 ${live ? '기록 중이며' : '기록했으며'}`;
+            const who = [['외국인', inv.foreign], ['기관', inv.organ], ['개인', inv.personal]].filter(([, x]) => sgn(x) !== null);
+            const buy = who.filter(([, x]) => sgn(x) > 0), sell = who.filter(([, x]) => sgn(x) < 0);
+            const lst = (arr) => arr.map(([k, x]) => `${k} ${eokAbs(x)}`).join(', ');
+            let c2;
+            if (!who.length) c2 = '투자자별 수급 데이터 없음.';
+            else if (buy.length && sell.length) {
+                c2 = `${lst(buy)} 순매수한 반면 ` +
+                    (sell.length === 1 ? `${sell[0][0]}은 ${eokAbs(sell[0][1])}` : lst(sell)) + ' 순매도함.';
+            } else if (buy.length) c2 = `${lst(buy)} ${buy.length > 1 ? '모두 ' : ''}순매수함.`;
+            else if (sell.length) c2 = `${lst(sell)} ${sell.length > 1 ? '모두 ' : ''}순매도함.`;
+            else c2 = '주체별 순매매 없음.';
+
+            // 2. 업계
+            const dirWord = (a1, a2) => (a1 === a2 && a1 > 0 ? '상승' : (a1 === a2 && a1 < 0 ? '하락' : null));
+            const kq = m.kq26, hc = m.krxHc, nb = m.nbi, xb = m.xbi;
+            let i1, dDom = null;
+            if (kq && hc) {
+                dDom = dirWord(sgn(kq.ratio), sgn(hc.ratio));
+                i1 = `코스닥 제약(${pctOf(kq.ratio)})과 KRX 헬스케어(${pctOf(hc.ratio)}) ` + (dDom ? `모두 ${dDom}했으며,` : '등락이 엇갈렸으며,');
+            } else if (kq || hc) {
+                const one = kq ? ['코스닥 제약', kq] : ['KRX 헬스케어', hc];
+                dDom = sgn(one[1].ratio) > 0 ? '상승' : (sgn(one[1].ratio) < 0 ? '하락' : null);
+                i1 = `${one[0]}(${pctOf(one[1].ratio)})${dDom ? ' ' + dDom + '했으며,' : ' 보합이었으며,'}`;
+            } else i1 = '국내 업종 지수 데이터 없음.';
+            let i2;
+            if (nb && xb) {
+                const dUs = dirWord(sgn(nb.ratio), sgn(xb.ratio));
+                const tail = !dUs ? '는 등락이 엇갈림.' : (dUs === dDom ? `도 동반 ${dUs}함.` : `는 ${dUs}함.`);
+                i2 = `미국 전일 장 기준 NBI(${pctOf(nb.ratio)})와 XBI(${pctOf(xb.ratio)})${tail}`;
+            } else if (nb || xb) {
+                const one = nb ? ['NBI', nb] : ['XBI', xb];
+                const d1 = sgn(one[1].ratio) > 0 ? '상승' : (sgn(one[1].ratio) < 0 ? '하락' : '보합');
+                i2 = `미국 전일 장 기준 ${one[0]}(${pctOf(one[1].ratio)})는 ${d1}함.`;
+            } else i2 = '미국 바이오 지수 데이터 없음.';
+
+            // 3. 매크로
+            const idxPart = [['코스피', m.kospi], ['코스닥', m.kosdaq]].filter(([, x]) => x)
+                .map(([k, x]) => `${k} ${x.value}(${pctOf(x.ratio)})`).join(', ');
+            const m1 = idxPart ? `${idxPart}${live ? '로 거래 중이며' : '로 마감했고'}` : '국내 지수 데이터 없음.';
+            const mp = [];
+            if (m.usdKrw) mp.push(`원/달러 환율은 ${m.usdKrw.value}원(${pctOf(m.usdKrw.change || m.usdKrw.ratio)})`);
+            if (m.us10y) mp.push(`미국 전일 장 기준 10년물 금리는 ${m.us10y.value}(${pctOf(m.us10y.change || m.us10y.ratio)})`);
+            const m2 = mp.length ? `${mp.join(', ')} 기록함.` : '환율·금리 데이터 없음.';
+
+            const ana = [
+                ['회사', [c1, c2]],
+                ['업계 (코스닥 제약/NBI)', [i1, i2]],
+                ['매크로 (코스피/코스닥)', [m1, m2]],
+            ];
+
+            // 뉴스: 박스 안, [MM/DD] 제목(링크) — 언론사 표기 없음
+            const newsText2 = news.length
+                ? news.map((n) => `   [${mmdd(n.date)}] ${n.title}${safeUrl(n.linkUrl) ? ' ▶ ' + n.linkUrl : ''}`).join('\n')
+                : '   최근 뉴스 없음';
+            const newsHtml2 = news.length
+                ? news.map((n) => {
+                    const t = esc(n.title);
+                    const link = safeUrl(n.linkUrl) ? `<a href="${esc(n.linkUrl)}" style="color:#1f5c99">${t}</a>` : t;
+                    return `<div>[${esc(mmdd(n.date))}] ${link}</div>`;
+                }).join('')
+                : '<div>최근 뉴스 없음</div>';
+
+            const dashUrl = `${location.origin}/`;
+            const color = (kk, t) => kk === 'up' ? `<span style="color:#d63031">${t}</span>` : (kk === 'down' ? `<span style="color:#2563eb">${t}</span>` : t);
+
             const text =
 `${head}
 
 - 주요 변동요인
-${ana.map(([k, x], i) => `   ${i + 1}. ${k}: ${deltaFmt(x)}`).join('\n')}
 
-- 주요 뉴스
-${newsText}`;
+${ana.map(([k, ls], i) => `   ${i + 1}. ${k}\n${ls.map((x) => '      ' + deltaFmt(x)).join('\n')}`).join('\n')}
+
+${newsText2}
+
+지씨셀 IR 일일보고 (${dashUrl})`;
 
             const html =
 `<div style="font-family:'Malgun Gothic',Arial,sans-serif;font-size:14px;line-height:1.7;color:#111">
 <div><b>${esc(head)}</b></div>
-<div style="margin-top:14px"><b>- 주요 변동요인</b></div>
-<ol style="margin:2px 0 0 0;padding-left:38px">${ana.map(([k, x]) => `<li style="margin-bottom:2px">${esc(k)}: ${deltaFmt(esc(x), (kk, t) => kk === 'up' ? `<span style="color:#d63031">${t}</span>` : (kk === 'down' ? `<span style="color:#2563eb">${t}</span>` : t))}</li>`).join('')}</ol>
-<div style="margin-top:14px"><b>- 주요 뉴스</b></div>
-<div style="margin-left:22px">${newsHtml}</div>
+<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-top:14px;width:100%;max-width:820px"><tr><td style="border:1px solid #000;padding:8px 14px 10px 14px">
+<div>- 주요 변동요인</div>
+<ol style="margin:12px 0 0 0;padding-left:44px">${ana.map(([k, ls]) => `<li style="margin-bottom:2px">${esc(k)}${ls.map((x) => `<div style="margin-left:4px">${deltaFmt(esc(x), color)}</div>`).join('')}</li>`).join('')}</ol>
+<div style="margin:16px 0 0 48px">${newsHtml2}</div>
+</td></tr></table>
+<div style="margin-top:12px"><a href="${esc(dashUrl)}" style="color:#1f5c99">지씨셀 IR 일일보고</a> (<a href="${esc(dashUrl)}" style="color:#1f5c99">${esc(dashUrl)}</a>)</div>
 </div>`;
             return { text, html };
         }

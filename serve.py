@@ -233,6 +233,19 @@ def api_refresh():
     return JSONResponse(content=get_payload(force=True))
 
 
+@app.get("/api/analysis")
+def api_analysis():
+    """AI 요약 대기용: 새로 수집하지 않고 현재 캐시의 요약 상태만 돌려준다 (폴링이 전체 새로고침을 유발하지 않도록)."""
+    d = _cache["data"] or {}
+    return JSONResponse(content={
+        "updatedAt": d.get("updatedAt"),
+        "analysis": d.get("analysis"),
+        "warnings": d.get("warnings", []),
+        "aiModel": md._AI_CACHE.get("model"),
+        "aiLastError": md._AI_CACHE.get("last_error"),
+    })
+
+
 @app.get("/data.json")
 def api_data():
     return JSONResponse(content=get_payload(force=False))
