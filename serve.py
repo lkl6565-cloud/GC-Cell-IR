@@ -352,7 +352,8 @@ def healthz():
 @app.get("/")
 @app.get("/index.html")
 def index():
-    return FileResponse(BASE_DIR / "index.html")
+    # 배포 직후에도 예전 화면이 브라우저 캐시로 뜨지 않도록 매번 새로 받게 한다
+    return FileResponse(BASE_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.on_event("shutdown")
