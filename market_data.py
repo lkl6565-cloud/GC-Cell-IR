@@ -573,7 +573,7 @@ AI_LIVE_INTERVAL = 300  # 장중 AI 재호출 최소 간격(초)
 
 
 GEMINI_MODEL_DEFAULT = "gemini-3.5-flash"
-GEMINI_MODEL_FALLBACKS = ("gemini-3.5-flash", "gemini-2.5-flash", "gemini-flash-latest")
+GEMINI_MODEL_FALLBACKS = ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest")
 
 
 def _gemini_generate(client, prompt):
@@ -583,7 +583,7 @@ def _gemini_generate(client, prompt):
 
     first = os.environ.get("GEMINI_MODEL") or _AI_CACHE.get("model") or GEMINI_MODEL_DEFAULT
     models = [first] + [m for m in GEMINI_MODEL_FALLBACKS if m != first]
-    last_err = None
+    last_err, slow_retried = None, False
     for model in models:
         print(f"AI 요약 호출: {model}")
         try:
@@ -600,9 +600,13 @@ def _gemini_generate(client, prompt):
             return resp
         except Exception as e:  # noqa: BLE001
             msg = str(e)
-            # 모델 종료·미지원(404)일 때만 다음 모델로. 시간 초과·한도 초과는 바로 올려보낸다.
-            if not any(k in msg for k in ("404", "NOT_FOUND", "no longer available", "not supported")):
+            # 모델 종료·미지원(404)이면 다음 모델로. 시간 초과(504)는 더 가벼운 다음 모델로 1회만 재시도. 한도 초과 등은 바로 올려보낸다.
+            gone = any(k in msg for k in ("404", "NOT_FOUND", "no longer available", "not supported"))
+            slow = any(k in msg for k in ("504", "DEADLINE", "timed out", "Timeout"))
+            if not gone and not (slow and not slow_retried):
                 raise
+            if slow:
+                slow_retried = True
             print(f"[경고] {model} 사용 불가 -> 다음 모델: {msg[:120]}", file=sys.stderr)
             last_err = e
     raise last_err
@@ -715,7 +719,7 @@ def ai_analysis(data):
         why = _AI_CACHE.get("fail_why") or "일시 오류"
         raise RuntimeError(f"AI 요약 {why}로 잠시 중지 중 (자동 문구 사용)")
     try:
-        client = genai.Client(api_key=key, http_options={"timeout": int(os.environ.get("AI_TIMEOUT_MS") or 30000)})
+        client = genai.Client(api_key=key, http_options={"timeout": int(os.environ.get("AI_TIMEOUT_MS") or 35000)})
     except Exception:  # noqa: BLE001
         client = genai.Client(api_key=key)
     try:

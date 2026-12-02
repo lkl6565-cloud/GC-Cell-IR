@@ -633,8 +633,11 @@
                     setStatus(false, `데이터 로드 실패: ${err.message}`);
                 }
             } finally {
+                // render() 안의 lucide.createIcons() 가 아이콘 요소를 새로 바꿔 끼우므로, 처음 잡아둔 요소가 아니라 지금 요소에서 회전을 끈다
+                const iconNow = $('refresh-icon'), btnNow = $('btn-refresh');
+                if (iconNow) iconNow.classList.remove('spin-animation');
                 if (icon) icon.classList.remove('spin-animation');
-                if (btn) btn.disabled = false;
+                if (btnNow) btnNow.disabled = false;
             }
         }
 
@@ -651,7 +654,7 @@
             if (first) aiPollCount = 0;
             clearTimeout(aiPollTimer);
             if (!d || !d.analysis || !d.analysis.ai_pending) return;
-            if (aiPollCount >= 8) { stopAiWait(); return; }  // 최대 약 40초 대기
+            if (aiPollCount >= 16) { stopAiWait(); return; }  // 최대 약 80초 대기
             aiPollTimer = setTimeout(async () => {
                 aiPollCount++;
                 try {
