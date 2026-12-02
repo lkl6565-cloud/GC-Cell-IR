@@ -141,7 +141,7 @@ def daily_bars(kw, ymd, code=CODE):
     ka10081 은 NXT 애프터마켓·시간외 체결까지 합친 통합 일봉이라 16시 이후 종가·고가·거래량이 바뀐다
     (예: 12/01 정규장 종가 10,440원인데 ka10081 은 10,520원). ka11081 실패 시에만 ka10081 로 대체."""
     body = {"stk_cd": code, "base_dt": ymd, "upd_stkpc_tp": "1"}
-    rows = []
+    rows, d = [], {}
     try:
         d = kw.post("/api/dostk/chart", "ka11081", body)
         rows = [r for r in (d.get("result_list") or []) if r.get("dt") and num(r.get("cur_prc")) is not None]
@@ -234,6 +234,299 @@ def price_block(kw, now, code=CODE):
     if today_bar:
         return _with_avg(_bar_quote(rows, 0, "금일 종가 (정규장 마감)", kw, code), rows, 0)
     return _with_avg(_bar_quote(rows, 0, "전 거래일 종가 (휴장 또는 집계 지연)", kw, code), rows, 0)
+
+
+def investor_rows(kw, ymd, code=CODE):
+    d = kw.post(
+        "/api/dostk/stkinfo",
+        "ka10059",
+        {"dt": ymd, "stk_cd": code, "amt_qty_tp": "1", "trde_tp": "0", "unit_tp": "1000"},
+    )
+    rows = d.get("stk_invsr_orgn") or []
+    if not rows:
+        raise RuntimeError(f"ka10059 응답에 일별 데이터가 없음: {list(d)[:8]}")
+    return sorted(rows, key=lambda r: r.get("dt", ""), reverse=True)
+
+
+def investor_block(rows):
+    cols = {"foreign": "frgnr_invsr", "organ": "orgn", "personal": "ind_invsr"}
+
+    def total(sub, col):
+        return sum((num(r.get(col)) or 0) for r in sub) * INVESTOR_UNIT_WON
+
+    return {
+        **{k: eok(total(rows[:1], c)) for k, c in cols.items()},
+        "5d": {k: eok(total(rows[:5], c)) for k, c in cols.items()},
+    }
+
+
+def sector_index(kw, mrkt_tp, inds_cd):
+    d = kw.post("/api/dostk/sect", "ka20001", {"mrkt_tp": mrkt_tp, "inds_cd": inds_cd})
+    price, ratio = num(d.get("cur_prc")), num(d.get("flu_rt"))
+    if price is None or ratio is None:
+        raise RuntimeError(f"ka20001 응답 필드 확인 필요: {list(d)[:12]}")
+    return {"value": f"{abs(price):,.2f}", "ratio": pct_str(ratio)}
+
+
+_SECTOR_NAMES = {}  # 업종코드 목록은 거의 바뀌지 않으므로 프로세스 동안 캐시 (새로고침마다 재조회 방지)
+
+
+def sector_names(kw, mrkt_tp):
+    """ka10101(업종코드 리스트) -> {업종코드: 업종명}"""
+    if mrkt_tp in _SECTOR_NAMES:
+        return _SECTOR_NAMES[mrkt_tp]
+    out = _sector_names_fetch(kw, mrkt_tp)
+    if out:
+        _SECTOR_NAMES[mrkt_tp] = out
+    return out
+
+
+def _sector_names_fetch(kw, mrkt_tp):
+    d = kw.post("/api/dostk/stkinfo", "ka10101", {"mrkt_tp": mrkt_tp})
+    out = {}
+    for v in d.values():
+        if not isinstance(v, list):
+            continue
+        for it in v:
+            if isinstance(it, dict):
+                code = it.get("code") or it.get("inds_cd")
+                name = str(it.get("name") or it.get("inds_nm") or "").strip()
+                if code and name:
+                    out[str(code)] = name
+    return out
+
+
+def find_sector_code(names, keyword):
+    """이름이 정확히 keyword 인 업종을 우선, 없으면 keyword 가 포함된 첫 업종."""
+    exact = partial = None
+    for code, name in names.items():
+        if keyword not in name:
+            continue
+        if name.replace("코스닥", "").replace("KOSDAQ", "").strip() == keyword:
+            exact = exact or (code, name)
+        partial = partial or (code, name)
+    return exact or partial
+
+
+PHARMA_CODE_DEFAULT = "120"  # 키움 지수차트의 '제약 120' = 코스닥 제약(KQ26)
+
+
+def kosdaq_pharma_kiwoom(kw):
+    """KQ26(코스닥 제약). KQ26 은 Investing.com 표기이고 키움에서는 업종코드 120 이다."""
+    code = os.environ.get("PHARMA_CODE") or PHARMA_CODE_DEFAULT
+    # 업종명 대조는 참고용: 목록 조회가 안 돼도 120 으로 그대로 조회한다
+    name = safe(lambda: sector_names(kw, "1"), {}, "업종코드 목록(ka10101)").get(code)
+    if name and "제약" not in name:
+        print(f"[경고] 업종코드 {code} 의 업종명은 '{name}' 입니다. 코스닥 제약이 맞는지 확인하세요.", file=sys.stderr)
+    else:
+        print(f"코스닥 제약 업종코드: {code}" + (f" ({name})" if name else ""))
+    return sector_index(kw, "1", code)
+
+def kq26_quote(kw):
+    """코스닥 제약(KQ26): 키움(업종코드 120) 우선, 실패하거나 키움 연결이 없으면 Investing.com."""
+    if kw is not None:
+        try:
+            return kosdaq_pharma_kiwoom(kw)
+        except Exception as e:  # noqa: BLE001
+            print(f"[경고] 키움 KQ26 실패 -> Investing.com 으로 대체: {e}", file=sys.stderr)
+    return investing_quote("kosdaq-pharmaceuticals")
+
+
+# KRX 헬스케어: 키움 통합지수(KRX) 업종 목록에서 이름으로 코드를 찾아 조회 (코스닥 제약과 같은 ka20001 방식)
+_KRX_HC = {}
+
+
+def _krx_hc_target(kw):
+    """(mrkt_tp, 업종코드, 업종명). .env 의 KRX_HC_MRKT/KRX_HC_CODE 가 있으면 그 값을 그대로 쓴다."""
+    if os.environ.get("KRX_HC_CODE"):
+        return os.environ.get("KRX_HC_MRKT") or "7", os.environ["KRX_HC_CODE"], None
+    if _KRX_HC.get("code"):
+        return _KRX_HC["mrkt"], _KRX_HC["code"], _KRX_HC["name"]
+    for mrkt in ("7", "0", "2"):  # 7: 통합지수(KRX) 우선
+        names = safe(lambda: sector_names(kw, mrkt), {}, f"업종코드 목록(ka10101 mrkt_tp={mrkt})")
+        cands = [(c, n) for c, n in names.items()
+                 if "헬스케어" in n and not any(x in n for x in ("200", "300", "150", "코스피", "코스닥"))]
+        if cands:
+            code, name = next(((c, n) for c, n in cands if n.replace(" ", "") == "KRX헬스케어"), cands[0])
+            _KRX_HC.update(mrkt=mrkt, code=code, name=name)
+            print(f"KRX 헬스케어 업종코드: mrkt_tp={mrkt}, {code} ({name})")
+            return mrkt, code, name
+    raise RuntimeError("키움 업종 목록에서 'KRX 헬스케어'를 찾지 못함 (.env 에 KRX_HC_MRKT·KRX_HC_CODE 지정 가능)")
+
+
+def krx_healthcare_quote(kw):
+    """KRX 헬스케어: 키움 우선, 실패하거나 키움 연결이 없으면 Investing.com (코스닥 제약과 동일한 방식)."""
+    if kw is not None:
+        try:
+            mrkt, code, _ = _krx_hc_target(kw)
+            return sector_index(kw, mrkt, code)
+        except Exception as e:  # noqa: BLE001
+            print(f"[경고] 키움 KRX 헬스케어 실패 -> Investing.com 으로 대체: {e}", file=sys.stderr)
+    return investing_quote(os.environ.get("KRX_HC_INVESTING_SLUG") or "krx-health-care")
+
+
+def yf_pair(symbol):
+    import yfinance as yf
+
+    h = yf.Ticker(symbol).history(period="10d")["Close"].dropna()
+    return float(h.iloc[-1]), float(h.iloc[-2])
+
+
+def nbi_index():
+    try:
+        last, prev = yf_pair("^NBI")
+        return {"value": f"{last:,.2f}", "ratio": pct_str((last - prev) / prev * 100)}
+    except Exception as e:  # noqa: BLE001
+        print(f"[경고] Yahoo ^NBI 실패 -> Investing.com 으로 대체: {e}", file=sys.stderr)
+        return investing_quote("nasdaq-biotechnology")
+
+
+def usd_krw():
+    last, prev = yf_pair("KRW=X")
+    return {"value": f"{last:,.2f}", "change": pct_str((last - prev) / prev * 100)}
+
+
+def xbi_index():
+    """SPDR S&P Biotech ETF(XBI): 중소형 바이오 흐름 (미국 전일 장 기준)."""
+    last, prev = yf_pair("XBI")
+    return {"value": f"{last:,.2f}", "ratio": pct_str((last - prev) / prev * 100)}
+
+
+def us10y():
+    """미국 10년물 국채금리(%). 변동은 %p. (^TNX 가 10배 값으로 오면 보정)"""
+    last, prev = yf_pair("^TNX")
+    if last > 20:
+        last, prev = last / 10, prev / 10
+    return {"value": f"{last:.3f}%", "change": f"{last - prev:+.3f}%p"}
+
+
+# ---------- DART 공시 (선택: .env 에 DART_API_KEY 가 있을 때만) ----------
+_DART = {"corp": None}
+
+
+def _dart_corp_code(key):
+    if os.environ.get("DART_CORP_CODE"):
+        return os.environ["DART_CORP_CODE"].strip()
+    if _DART["corp"]:
+        return _DART["corp"]
+    import io
+    import zipfile
+
+    r = requests.get("https://opendart.fss.or.kr/api/corpCode.xml", params={"crtfc_key": key}, timeout=20)
+    r.raise_for_status()
+    xml = zipfile.ZipFile(io.BytesIO(r.content)).read("CORPCODE.xml").decode("utf-8", "ignore")
+    for m in re.finditer(r"<list>(.*?)</list>", xml, re.S):
+        blk = m.group(1)
+        sc = re.search(r"<stock_code>\s*(\d+)\s*</stock_code>", blk)
+        if sc and sc.group(1) == CODE:
+            cc = re.search(r"<corp_code>\s*(\d+)\s*</corp_code>", blk)
+            if cc:
+                _DART["corp"] = cc.group(1)
+                return _DART["corp"]
+    raise RuntimeError("DART 고유번호 조회 실패")
+
+
+def dart_disclosures(now, days=7, limit=5):
+    """최근 공시 제목. 키가 없으면 None(미연동), 공시가 없으면 [] ."""
+    key = (os.environ.get("DART_API_KEY") or "").strip()
+    if not key:
+        return None
+    end = now.strftime("%Y%m%d")
+    bgn = (now - timedelta(days=days)).strftime("%Y%m%d")
+    r = requests.get(
+        "https://opendart.fss.or.kr/api/list.json",
+        params={"crtfc_key": key, "corp_code": _dart_corp_code(key), "bgn_de": bgn, "end_de": end,
+                "page_count": 20},
+        timeout=15,
+    )
+    r.raise_for_status()
+    j = r.json()
+    if j.get("status") == "013":  # 조회된 데이터 없음
+        return []
+    if j.get("status") != "000":
+        raise RuntimeError(f"DART 응답 오류 {j.get('status')}")
+    out = []
+    for it in j.get("list", [])[:limit]:
+        d = str(it.get("rcept_dt", ""))
+        out.append({
+            "date": f"{d[4:6]}/{d[6:8]}" if len(d) == 8 else d,
+            "title": str(it.get("report_nm", "")).strip(),
+            "link": f"https://dart.fss.or.kr/dsaf001/main.do?rcpNo={it.get('rcept_no', '')}",
+        })
+    return out
+
+INVESTING_HOSTS = ("www.investing.com", "uk.investing.com")
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+       "Chrome/126.0.0.0 Safari/537.36")
+
+
+def _investing_get(path):
+    hosts = [os.environ["INVESTING_HOST"]] if os.environ.get("INVESTING_HOST") else list(INVESTING_HOSTS)
+    last = "알 수 없음"
+    for host in hosts:
+        try:
+            r = requests.get(
+                f"https://{host}{path}",
+                headers={"User-Agent": _UA, "Accept": "text/html,application/xhtml+xml",
+                         "Accept-Language": "en-US,en;q=0.9"},
+                timeout=12,
+            )
+        except requests.RequestException as e:
+            last = f"{host}: {e.__class__.__name__}"
+            continue
+        if r.status_code == 200 and len(r.text) > 5000:
+            return host, r.text
+        last = f"{host}: HTTP {r.status_code}"
+    raise RuntimeError(f"Investing.com 접속 실패 ({last}) - 봇 차단일 수 있음")
+
+
+def _plain(fragment):
+    fragment = re.sub(r"<!--.*?-->", "", fragment, flags=re.S)
+    return re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", fragment))).strip()
+
+
+def parse_investing_quote(html):
+    """종가·등락률을 읽고, 값끼리 맞는지(전일가 대비 계산) 검증한 뒤 반환."""
+    html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+
+    def attr(name):
+        m = re.search(rf'data-test="{name}"[^>]*>(.*?)</', html, re.S)
+        return _plain(m.group(1)) if m else None
+
+    last_s, chg_s, pct_s = attr("instrument-price-last"), attr("instrument-price-change"), attr("instrument-price-change-percent")
+    if not (last_s and chg_s and pct_s):  # 속성 방식 실패 시: 화면 글자에서 '7,463.7 +197.3 (+2.72%)' 모양을 찾음
+        m = re.search(
+            r"([\d,]+(?:\.\d+)?)\s*([+\-\u2212]\s?[\d,]+(?:\.\d+)?)\s*\(\s*([+\-\u2212]?\s?[\d.]+)\s*%\s*\)",
+            _plain(html),
+        )
+        if not m:
+            raise RuntimeError("Investing.com 시세 위치를 찾지 못함 (페이지 구조 변경 가능)")
+        last_s, chg_s, pct_s = m.groups()
+
+    def clean(x):
+        return str(x).replace("\u2212", "-").replace(" ", "").strip("()%")
+
+    last, chg, pct = num(clean(last_s)), num(clean(chg_s)), num(clean(pct_s))
+    if None in (last, chg, pct) or last <= 0:
+        raise RuntimeError("Investing.com 시세 해석 실패")
+    if chg < 0 < pct:
+        pct = -pct
+    prev = last - chg
+    if prev <= 0 or abs(chg / prev * 100 - pct) > 0.06:
+        raise RuntimeError(f"Investing.com 값 검증 실패 (현재 {last}, 변동 {chg}, 등락률 {pct}%)")
+    dec = len(clean(last_s).split(".")[1]) if "." in clean(last_s) else 0
+    return {"value": f"{last:,.{dec}f}", "ratio": pct_str(pct)}
+
+
+def investing_quote(slug):
+    host, html = _investing_get(f"/indices/{slug}")
+    q = parse_investing_quote(html)
+    print(f"Investing.com({host}) {slug}: {q['value']} ({q['ratio']})")
+    return q
+
+_AI_CACHE = {"prompt": None, "out": None, "fail_until": 0.0}
+AI_COOLDOWN = 600  # 429 이후 10분간 AI 호출 중지
+AI_LIVE_INTERVAL = 300  # 장중 AI 재호출 최소 간격(초)
 
 
 GEMINI_MODEL_DEFAULT = "gemini-3.5-flash"
