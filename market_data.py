@@ -136,23 +136,27 @@ def stock_block(kw, code=CODE):
     }
 
 
+# 시세 기준: "unified" = KRX+NXT 통합(HTS 기본 화면, 기본값) / "krx" = KRX 정규장만
+PRICE_BASIS = (os.getenv("PRICE_BASIS") or "unified").strip().lower()
+_DAILY_APIS = {"ka10081": "stk_dt_pole_chart_qry",  # KRX+NXT 통합 일봉 (NXT 애프터마켓 20:00까지 반영)
+               "ka11081": "result_list"}             # KRX 정규장 일봉
+
+
 def daily_bars(kw, ymd, code=CODE):
-    """KRX 정규장 일봉. ka11081(정규장 KRX 일봉, 응답 result_list) 우선.
-    ka10081 은 NXT 애프터마켓·시간외 체결까지 합친 통합 일봉이라 16시 이후 종가·고가·거래량이 바뀐다
-    (예: 12/01 정규장 종가 10,440원인데 ka10081 은 10,520원). ka11081 실패 시에만 ka10081 로 대체."""
+    """일봉(최신순). PRICE_BASIS 에 맞는 API 를 먼저 쓰고, 실패하면 다른 쪽으로 대체."""
+    order = ["ka11081", "ka10081"] if PRICE_BASIS == "krx" else ["ka10081", "ka11081"]
     body = {"stk_cd": code, "base_dt": ymd, "upd_stkpc_tp": "1"}
-    rows, d = [], {}
-    try:
-        d = kw.post("/api/dostk/chart", "ka11081", body)
-        rows = [r for r in (d.get("result_list") or []) if r.get("dt") and num(r.get("cur_prc")) is not None]
-    except Exception as e:  # noqa: BLE001
-        print(f"[경고] ka11081(정규장 일봉) 실패, ka10081 통합 일봉 사용: {e}", file=sys.stderr)
-    if not rows:
-        d = kw.post("/api/dostk/chart", "ka10081", body)
-        rows = [r for r in (d.get("stk_dt_pole_chart_qry") or []) if r.get("dt") and num(r.get("cur_prc")) is not None]
-    if not rows:
-        raise RuntimeError(f"일봉 응답에 데이터가 없음: {list(d)[:8]}")
-    return sorted(rows, key=lambda r: r["dt"], reverse=True)
+    d, last_err = {}, None
+    for api in order:
+        try:
+            d = kw.post("/api/dostk/chart", api, body)
+            rows = [r for r in (d.get(_DAILY_APIS[api]) or []) if r.get("dt") and num(r.get("cur_prc")) is not None]
+            if rows:
+                return sorted(rows, key=lambda r: r["dt"], reverse=True)
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+            print(f"[경고] {api} 일봉 실패, 다른 일봉으로 대체: {e}", file=sys.stderr)
+    raise RuntimeError(f"일봉 응답에 데이터가 없음: {last_err or list(d)[:8]}")
 
 
 def _bar_quote(rows, i, status, kw=None, code=CODE):
@@ -213,7 +217,7 @@ def price_block(kw, now, code=CODE):
     """한국시간 기준 가격 규칙
       1) 00:00~09:00        : 전일 종가
       2) 09:00~15:30        : 당일 실시간 현재가
-      3) 15:30~24:00        : 당일 종가 (KRX 정규장 종가, 시간외 단일가 제외)
+      3) 15:30~24:00        : 당일 종가 (기본: KRX+NXT 통합 = HTS 기본 화면, 20:00까지 변동 / PRICE_BASIS=krx 면 정규장)
     휴장일(오늘 일봉이 없음)에는 항상 직전 거래일 종가를 보여준다."""
     ymd = now.strftime("%Y%m%d")
     hm = now.hour * 60 + now.minute
@@ -224,7 +228,7 @@ def price_block(kw, now, code=CODE):
         i = 1 if today_bar else 0
         return _with_avg(_bar_quote(rows, i, "전일 종가 (장 시작 전)"), rows, i)
     if hm < MARKET_CLOSE:
-        if today_bar:  # 정규장 일봉의 당일 행 = KRX 실시간 현재가 (NXT 제외)
+        if today_bar:  # 당일 일봉 행 = 실시간 현재가 (PRICE_BASIS 기준)
             return _with_avg(_bar_quote(rows, 0, "장중 (실시간)"), rows, 0)
         if hm < MARKET_OPEN + 5:  # 개장 직후 몇 분은 일봉 생성 전일 수 있음
             st = stock_block(kw, code)
@@ -232,7 +236,8 @@ def price_block(kw, now, code=CODE):
             return _with_avg(st, rows, -1)
         return _with_avg(_bar_quote(rows, 0, "전 거래일 종가 (휴장)", kw, code), rows, 0)
     if today_bar:
-        return _with_avg(_bar_quote(rows, 0, "금일 종가 (정규장 마감)", kw, code), rows, 0)
+        closed = "정규장 마감" if PRICE_BASIS == "krx" else ("KRX+NXT 통합" if hm >= 20 * 60 else "KRX+NXT 통합, NXT 20시까지 변동")
+        return _with_avg(_bar_quote(rows, 0, f"금일 종가 ({closed})", kw, code), rows, 0)
     return _with_avg(_bar_quote(rows, 0, "전 거래일 종가 (휴장 또는 집계 지연)", kw, code), rows, 0)
 
 
