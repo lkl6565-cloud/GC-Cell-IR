@@ -45,3 +45,9 @@
 | invtinfo `/api/us/invtinfo` | 투자정보 | usa24300 리서치 |
 
 요청 필드는 API마다 다르므로 가이드(openapi.kiwoom.com/guide/apiguide)의 해당 API Request 표를 확인한다.
+
+## 요청 제한 (2026.12.09 키움 공지 반영)
+- 국내주식 시세/차트 카테고리 TR 유량이 일시적으로 **초당 3회**로 감축됨 (복구 시점 추후 공지, 공지 경로 i.kiwoom.com/restapi_261209)
+- 서버는 대시보드·`/api/kiwoom` 중계가 하나의 잠금(`market_data.kiwoom_throttle`)을 공유해 **0.4초 간격(초당 2.5건)**으로 호출
+- 초과 시(HTTP 429 또는 return_code 1700 '허용된 요청 개수를 초과') 1초·2초·3초 쉬고 최대 4회 재시도
+- 복구 공지 후에는 서버 `.env`에 `KIWOOM_MIN_GAP=0.25` 추가(초당 4건) → 재시작하면 원복

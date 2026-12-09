@@ -13,10 +13,11 @@ POST /api/kiwoom  {"group": "dostk", "category": "mrkcond", "api_id": "ka10086",
 import hmac
 import os
 import re
-import threading
 import time
 
 import requests
+
+import market_data as md
 
 CATEGORIES = {
     "dostk": {"stkinfo", "mrkcond", "rkinfo", "frgnistt", "shsa", "slb", "sect", "chart", "thme", "etf", "elw"},
@@ -24,17 +25,9 @@ CATEGORIES = {
 }
 _ID_OK = {"dostk": re.compile(r"^ka\d{5}$"), "us": re.compile(r"^usa\d{5}$")}
 
-_rate_lock = threading.Lock()
-_last = [0.0]
-MIN_GAP = 0.25  # 초당 최대 4건 (키움 TR 제한 여유)
-
-
-def _throttle():
-    with _rate_lock:
-        wait = _last[0] + MIN_GAP - time.time()
-        if wait > 0:
-            time.sleep(wait)
-        _last[0] = time.time()
+# 요청 간격은 대시보드와 같은 잠금을 쓴다 (market_data.kiwoom_throttle, 기본 0.4초 = 초당 2.5건)
+# 2026.12.09 키움 공지로 시세/차트 TR 이 초당 3회로 일시 감축되어 0.25초 → 0.4초로 변경
+_throttle = md.kiwoom_throttle
 
 
 def check_token(header_value):
@@ -65,16 +58,16 @@ def call(kw_factory, reset, group, category, api_id, body, cont_yn="N", next_key
         }
         if cont_yn == "Y" and next_key:
             headers.update({"cont-yn": "Y", "next-key": next_key})
-        for i in range(3):
+        for i in range(4):
             _throttle()
             r = requests.post(f"{kw.host}/api/{group}/{category}", headers=headers, json=body or {}, timeout=20)
-            if r.status_code != 429:
+            try:
+                d = r.json()
+            except ValueError:
+                d = {"return_code": -1, "return_msg": r.text[:300]}
+            if not md.is_rate_limited(r.status_code, d):
                 break
-            time.sleep(1.5 * (i + 1))
-        try:
-            d = r.json()
-        except ValueError:
-            d = {"return_code": -1, "return_msg": r.text[:300]}
+            time.sleep(1.0 * (i + 1))
         msg = str(d.get("return_msg", ""))
         token_bad = r.status_code in (401, 403) or "토큰" in msg or "token" in msg.lower()
         if token_bad and attempt == 1:

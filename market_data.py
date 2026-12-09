@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -65,6 +66,34 @@ def tone(s):
         return "#666"
     return "#d62728" if v > 0 else "#1f5fbf"
 
+# ---------------------------------------------------------------------------
+# 키움 요청 간격 제한 (대시보드·/api/kiwoom 중계 공통, 프로세스 전체에서 하나의 잠금 사용)
+# 2026.12.09 키움 공지: 국내주식 시세/차트 카테고리 TR 유량이 일시적으로 '초당 3회'로 감축 (복구 시점 추후 공지)
+#  -> 기본 0.4초 간격(초당 2.5건)으로 여유를 둠. 복구 공지 후 .env 에 KIWOOM_MIN_GAP=0.25 로 되돌리면 됨
+# ---------------------------------------------------------------------------
+KIWOOM_MIN_GAP = float(os.getenv("KIWOOM_MIN_GAP", "0.4") or 0.4)
+_kw_rate_lock = threading.Lock()
+_kw_last = [0.0]
+
+
+def kiwoom_throttle():
+    """직전 키움 요청 후 KIWOOM_MIN_GAP 초가 지나야 다음 요청을 보낸다 (스레드 안전)."""
+    with _kw_rate_lock:
+        wait = _kw_last[0] + KIWOOM_MIN_GAP - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _kw_last[0] = time.monotonic()
+
+
+def is_rate_limited(status_code, d=None):
+    """HTTP 429 또는 200 응답 안의 유량 초과 오류(1700 '허용된 요청 개수를 초과')를 판별."""
+    if status_code == 429:
+        return True
+    d = d or {}
+    msg = str(d.get("return_msg", ""))
+    return str(d.get("return_code")) == "1700" or "요청 개수" in msg or ("초과" in msg and "요청" in msg)
+
+
 class Kiwoom:
     def __init__(self, appkey, secretkey, mock=False):
         self.appkey, self.secretkey = appkey, secretkey
@@ -86,8 +115,9 @@ class Kiwoom:
             )
         self.token = d["token"]
 
-    def post(self, path, api_id, body, retries=3):
+    def post(self, path, api_id, body, retries=4):
         for i in range(retries):
+            kiwoom_throttle()
             r = requests.post(
                 self.host + path,
                 headers={
@@ -98,17 +128,19 @@ class Kiwoom:
                 json=body,
                 timeout=15,
             )
-            if r.status_code == 429:  # 요청 제한: 잠시 쉬고 재시도
-                time.sleep(1.5 * (i + 1))
+            try:
+                d = r.json()
+            except ValueError:
+                d = {}
+            if is_rate_limited(r.status_code, d):  # 유량 제한: 잠시 쉬고 재시도
+                time.sleep(1.0 * (i + 1))
                 continue
             r.raise_for_status()
-            d = r.json()
             # 업무 오류도 HTTP 200 으로 오므로 return_code 로 판별
             if d.get("return_code") not in (0, "0"):
                 raise RuntimeError(f"{api_id} 오류: {d.get('return_msg')}")
-            time.sleep(0.3)
             return d
-        raise RuntimeError(f"{api_id}: 요청 제한(429)이 계속됨")
+        raise RuntimeError(f"{api_id}: 요청 제한(초당 호출 초과)이 계속됨")
 
     def revoke(self):
         if not self.token:
