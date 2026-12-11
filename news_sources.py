@@ -69,8 +69,8 @@ def google_news(query, limit=3, days=2):
 
 
 # ---------- 네이버 API HUB (지씨셀 뉴스) ----------
-COMPANY_QUERIES = ["지씨셀", "GC셀", "아티바", "Artiva", "gccell", "144510", "녹십자"]
-_COMPANY_KEYS = ("지씨셀", "gc셀", "gccell", "gc cell", "아티바", "artiva", "144510", "녹십자")
+COMPANY_QUERIES = ["지씨셀", "GC셀", "아티바", "Artiva", "gccell", "144510"]
+_COMPANY_KEYS = ("지씨셀", "gc셀", "gccell", "gc cell", "아티바", "artiva", "144510")
 
 
 def _is_company(title):
@@ -146,7 +146,7 @@ def naver_search(query, display=10, sort="date"):
 
 
 def company_news(limit=3):
-    """지씨셀 뉴스: 지씨셀·GC셀·아티바·Artiva·gccell·144510·녹십자 키워드, 제목에 키워드가 있는 기사만.
+    """지씨셀 뉴스: 지씨셀·GC셀·아티바·Artiva·gccell·144510 키워드, 제목에 키워드가 있는 기사만.
     네이버 실패 시 구글. 키워드가 제목에 든 기사가 하나도 없으면 필터 없이 검색 결과를 그대로 쓴다."""
     try:
         items = naver_news(COMPANY_QUERIES, limit, keep=_is_company)

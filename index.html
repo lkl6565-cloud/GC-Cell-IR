@@ -750,7 +750,7 @@
             const m = String((store && store.tradingDate) || '').match(/^\d{4}-(\d{2})-(\d{2})/);
             const kst = new Date(Date.now() + 9 * 3600 * 1000).toISOString();
             const mm = m ? m[1] : kst.slice(5, 7), dd = m ? m[2] : kst.slice(8, 10);
-            return `${mm}/${dd} 지씨셀 IR 일일보고`;
+            return `[지씨셀] ${parseInt(mm,10)}/${parseInt(dd,10)} 당사 주가 동향 보고`;
         }
         function openEmailModal() {
             const sj = $('email-subject');
@@ -837,14 +837,14 @@
             // ---- 요약 한 줄 (수집된 숫자로 생성) ----
             const mkt = (n) => (n === null ? '' : (n <= -3 ? '급락' : (n <= -1 ? '하락' : (n >= 3 ? '급등' : (n >= 1 ? '상승' : '보합')))));
             const trio = [];
-            if (m.nbi) trio.push(`미 NBI(${m.nbi.ratio})`);
-            if (m.kospi) trio.push(`국내 증시 ${mkt(kospiN)}(코스피 ${m.kospi.ratio})`);
+            if (m.nbi) trio.push(`미 NBI(${arr(m.nbi.ratio).text})`);
+            if (m.kospi) trio.push(`국내 증시 ${mkt(kospiN)}(코스피 ${arr(m.kospi.ratio).text})`);
             let sum1 = '';
             if (trio.length && ratioN !== null) {
                 const same = kospiN === null || Math.sign(kospiN) === Math.sign(ratioN) || ratioN === 0;
                 const mv = ratioN < 0 ? '조정' : '상승';
-                sum1 = trio.join(' 및 ') + (same ? ` 여파로 동반 ${mv}(${s.ratio})` : `와 달리 ${mv}(${s.ratio})`);
-            } else if (ratioN !== null) sum1 = `당사 ${label} ${s.ratio}`;
+                sum1 = trio.join(' 및 ') + (same ? ` 여파로 동반 ${mv}(${arr(s.ratio).text})` : `와 달리 ${mv}(${arr(s.ratio).text})`);
+            } else if (ratioN !== null) sum1 = `당사 ${label} ${arr(s.ratio).text}`;
             if (vr != null) {
                 const x = `20일 평균의 ${vr}배`;
                 if (vr >= 1.5) sum1 += `, 거래량은 ${x}로 급증하여 수급 변동성 확대`;
@@ -1030,7 +1030,12 @@
 
             const dashUrl = `${location.origin}/`;
             const text =
-`■ 금일 시장 요약
+`대표님께,
+안녕하세요 기획팀 김대환입니다.
+
+아래와 같이 당사 주가 동향 보고 드립니다. 자세한 내용은 아래 사항 확인 부탁드립니다.
+
+■ 금일 시장 요약
 
 - ${sum1}
 - ${line2}
@@ -1042,10 +1047,15 @@ ${histText}- ${supText}
 
 ${itText}
 
-지씨셀 IR 일일보고 (${dashUrl})`;
+지씨셀 IR 일일보고 (${dashUrl})
+
+감사합니다.
+김대환 드림`;
 
             const html =
 `<div style="font-family:'Malgun Gothic',Arial,sans-serif;font-size:14px;line-height:1.7;color:#111">
+<div>대표님께,<br>안녕하세요 기획팀 김대환입니다.</div>
+<div style="margin:10px 0 14px">아래와 같이 당사 주가 동향 보고 드립니다. 자세한 내용은 아래 사항 확인 부탁드립니다.</div>
 <div style="font-size:15px"><b>■ 금일 시장 요약</b></div>
 <div style="margin:8px 0 0 12px"><b>- ${esc(sum1)}</b></div>
 <div style="margin:2px 0 0 12px">- ${line2h}</div>
@@ -1056,6 +1066,7 @@ ${img ? `<div style="margin:8px 0 8px 12px"><img src="${img}" width="520" alt="�
 <div style="margin-top:22px;font-size:15px"><b>■ 업계 언론 보도 및 증권사 보고서 발간 동향</b></div>
 ${itHtml}
 <div style="margin-top:16px"><a href="${esc(dashUrl)}" style="color:#1f5c99">지씨셀 IR 일일보고</a> (<a href="${esc(dashUrl)}" style="color:#1f5c99">${esc(dashUrl)}</a>)</div>
+<div style="margin-top:16px">감사합니다.<br>김대환 드림</div>
 </div>`;
             return { text, html };
         }
