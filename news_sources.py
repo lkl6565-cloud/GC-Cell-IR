@@ -403,3 +403,81 @@ def nbi_news(limit=3, exclude=None):
         if len(out) >= limit:
             break
     return out
+
+
+# ---------- 증권사 리포트 (네이버 증권 리서치 = FnGuide·각 증권사 공개 리포트) ----------
+# 지씨셀 종목 리포트 + 제약·바이오 산업 리포트. 서버 렌더링 HTML 을 읽는다 (로그인 불필요).
+# 사이트 개편으로 CSS 클래스 접두어가 바뀌어도 되도록 접미어(_title, _date ...)만 보고 찾는다.
+BROKER_COMPANY_URL = "https://stock.naver.com/domestic/stock/144510/research"
+BROKER_INDUSTRY_URL = "https://stock.naver.com/research/industry"
+_INDUSTRY_TYPES = ("제약", "바이오", "헬스케어", "의료")
+_INDUSTRY_TITLE_KEYS = ("제약", "바이오", "헬스케어", "신약", "세포치료", "CDMO")
+_broker_cache = {"ts": 0.0, "items": None}
+BROKER_TTL = 1800
+
+
+def _cls(html_part, suffix):
+    m = re.search(r'class="(?:[^"]*[_ ])?%s"[^>]*>(.*?)</(?:div|span|h\d)>' % re.escape(suffix), html_part, re.S)
+    return unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip() if m else ""
+
+
+def parse_research_list(html, base="https://stock.naver.com"):
+    """네이버 리서치 목록 HTML -> [{date,title,press,analyst,summary,industry,linkUrl}]"""
+    out = []
+    for li in re.findall(r"<li>(.*?)</li>", html, re.S):
+        href = re.search(r'href="([^"]*/research/(?:industry/)?\d+)"', li)
+        title = _cls(li, "title")
+        d = re.search(r"(\d{4})\.\s*(\d{2})\.\s*(\d{2})\.", li)
+        if not (href and title and d):
+            continue
+        press = _cls(li, "broker") or _cls(li, "press")
+        out.append({
+            "date": f"{d.group(1)}-{d.group(2)}-{d.group(3)}",
+            "title": title,
+            "press": press,
+            "analyst": _cls(li, "analyst"),
+            "summary": _cls(li, "lead") or _cls(li, "leadtext"),
+            "industry": _cls(li, "industry-type"),
+            "linkUrl": urljoin(base, href.group(1)),
+        })
+    return out
+
+
+def _fetch_html(url):
+    r = requests.get(url, timeout=12, headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "ko-KR,ko;q=0.9"})
+    r.raise_for_status()
+    return r.text
+
+
+def broker_reports(limit=5, company_days=60, industry_days=7):
+    """증권사 리포트: 지씨셀 종목 리포트(최근 company_days일) + 제약·바이오 산업 리포트(최근 industry_days일), 최신순.
+    각 항목에 kind('종목'/'산업')를 붙인다. 한쪽이 실패해도 다른 쪽은 돌려준다. 30분 캐시."""
+    if _broker_cache["items"] is not None and time.time() - _broker_cache["ts"] < BROKER_TTL:
+        return _broker_cache["items"][:limit]
+    today = datetime.now(KST).date()
+
+    def within(it, days):
+        try:
+            return (today - datetime.strptime(it["date"], "%Y-%m-%d").date()).days <= days
+        except ValueError:
+            return False
+
+    items, errors = [], []
+    try:
+        for it in parse_research_list(_fetch_html(BROKER_COMPANY_URL)):
+            if within(it, company_days):
+                items.append({**it, "kind": "종목"})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"종목 리포트: {e}")
+    try:
+        for it in parse_research_list(_fetch_html(BROKER_INDUSTRY_URL)):
+            is_bio = it["industry"] in _INDUSTRY_TYPES or any(k in it["title"] for k in _INDUSTRY_TITLE_KEYS)
+            if is_bio and within(it, industry_days):
+                items.append({**it, "kind": "산업"})
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"산업 리포트: {e}")
+    if not items and errors:
+        raise RuntimeError("; ".join(errors))
+    items.sort(key=lambda x: x["date"], reverse=True)
+    _broker_cache["ts"], _broker_cache["items"] = time.time(), items
+    return items[:limit]

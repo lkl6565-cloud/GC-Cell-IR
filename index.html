@@ -857,6 +857,26 @@
                 }).join('')
                 : '<div>최근 뉴스 없음</div>';
 
+            // 증권사 리포트: (MM/DD, 증권사 애널리스트) 제목 + → 요지
+            const brokers = (d.brokerReports || []).slice(0, 4);
+            const brief = (t) => {
+                const x = String(t || '').replace(/\s+/g, ' ').trim();
+                if (!x) return '';
+                const m = x.match(/^(.{20,90}?[.다음임함])(\s|$)/);
+                return m ? m[1] : (x.length > 80 ? x.slice(0, 80) + '…' : x);
+            };
+            const bWho = (b) => [b.press, b.analyst].filter(Boolean).join(' ');
+            const brokerText = brokers.length
+                ? brokers.map((b) => `   (${mmdd(b.date)}, ${bWho(b)}) ${b.title}${safeUrl(b.linkUrl) ? ' ▶ ' + b.linkUrl : ''}` + (brief(b.summary) ? `\n     → ${brief(b.summary)}` : '')).join('\n')
+                : '';
+            const brokerHtml = brokers.length
+                ? brokers.map((b) => {
+                    const t = esc(b.title);
+                    const link = safeUrl(b.linkUrl) ? `<a href="${esc(b.linkUrl)}" style="color:#1f5c99">${t}</a>` : t;
+                    return `<div>(${esc(mmdd(b.date))}, ${esc(bWho(b))}) ${link}</div>` + (brief(b.summary) ? `<div>→ ${esc(brief(b.summary))}</div>` : '');
+                }).join('')
+                : '';
+
             const dashUrl = `${location.origin}/`;
             const color = (kk, t) => kk === 'up' ? `<span style="color:#d63031">${t}</span>` : (kk === 'down' ? `<span style="color:#2563eb">${t}</span>` : t);
 
@@ -867,7 +887,7 @@
 
 ${ana.map(([k, ls], i) => `   ${i + 1}. ${k}\n${ls.map((x) => '      ' + deltaFmt(x)).join('\n')}`).join('\n')}
 
-${newsText2}
+${newsText2}${brokerText ? `\n\n- 증권사 리포트\n${brokerText}` : ''}
 
 지씨셀 IR 일일보고 (${dashUrl})`;
 
@@ -878,6 +898,7 @@ ${newsText2}
 <div>- 주요 변동요인</div>
 <ol style="margin:12px 0 0 0;padding-left:44px">${ana.map(([k, ls]) => `<li style="margin-bottom:2px">${esc(k)}${ls.map((x) => `<div style="margin-left:4px">${deltaFmt(esc(x), color)}</div>`).join('')}</li>`).join('')}</ol>
 <div style="margin:16px 0 0 48px">${newsHtml2}</div>
+${brokerHtml ? `<div style="margin:16px 0 0 0">- 증권사 리포트</div><div style="margin:4px 0 0 48px">${brokerHtml}</div>` : ''}
 </td></tr></table>
 <div style="margin-top:12px"><a href="${esc(dashUrl)}" style="color:#1f5c99">지씨셀 IR 일일보고</a> (<a href="${esc(dashUrl)}" style="color:#1f5c99">${esc(dashUrl)}</a>)</div>
 </div>`;

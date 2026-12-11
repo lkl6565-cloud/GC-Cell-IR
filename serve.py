@@ -131,15 +131,17 @@ def build_payload():
         cn = _safe(ns.company_news, [], "지씨셀 뉴스", warnings)
         return cn, _safe(lambda: ns.nbi_news(3, exclude=cn), [], "NBI 뉴스", warnings)
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         f_news = pool.submit(_news_pair)
         f_mkt_news = pool.submit(_safe, ns.market_news, [], "시황 뉴스", warnings)
         f_us_news = pool.submit(_safe, ns.us_market_news, [], "뉴욕증시 시황 뉴스", warnings)
+        f_broker = pool.submit(_safe, lambda: ns.broker_reports(5), [], "증권사 리포트", warnings)
         # 키움(시세·지수 → 종목별 표)은 요청 제한 때문에 이 스레드에서 순서대로
         market = _market(now, warnings)
         peers = _safe(lambda: _peers(now, warnings), [], "종목별 주가·수급", warnings)
         company_news, nbi_news = f_news.result()
         market_news, us_market_news = f_mkt_news.result(), f_us_news.result()
+        broker_reports = f_broker.result()
 
     data = {
         "updatedAt": now.strftime("%Y-%m-%d %H:%M:%S"),
@@ -150,6 +152,7 @@ def build_payload():
         "nbiNews": nbi_news,
         "marketNews": market_news,
         "usMarketNews": us_market_news,
+        "brokerReports": broker_reports,
         "peerTable": peers,
         "macroIndices": market["macroIndices"],
     }
