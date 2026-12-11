@@ -756,151 +756,161 @@
 
         // ---------- 메일 본문 (양식) ----------
         // 구성: 1 주가·수급 / 2 3대 요인 분석 / 3 주요 뉴스(지씨셀+NBI 통합) / 4 업종 지수·매크로
+        // 최근 5거래일 종가(선)·거래량(막대) 그래프 → PNG data URL (메일 붙여넣기용)
+        function chartPng(hist) {
+            if (!Array.isArray(hist) || hist.length < 2) return '';
+            try {
+                const W = 1040, H = 400, c = document.createElement('canvas');
+                c.width = W; c.height = H;
+                const g = c.getContext('2d');
+                g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+                g.strokeStyle = '#ddd'; g.strokeRect(0.5, 0.5, W - 1, H - 1);
+                const L = 70, R = 70, T = 70, B = 60, pw = W - L - R, ph = H - T - B, n = hist.length, step = pw / n;
+                const vmax = Math.max(...hist.map((h) => h.volume)) * 1.15 || 1;
+                const cmin = Math.min(...hist.map((h) => h.close)), cmax = Math.max(...hist.map((h) => h.close));
+                const pad = (cmax - cmin) * 0.25 || cmax * 0.02;
+                const lo = cmin - pad, hi = cmax + pad;
+                g.font = '20px "Malgun Gothic", Arial'; g.textAlign = 'center';
+                // 범례
+                g.fillStyle = '#ddd'; g.fillRect(L, 22, 36, 14); g.fillStyle = '#555'; g.textAlign = 'left'; g.fillText('거래량', L + 44, 36);
+                g.strokeStyle = '#1f6f8b'; g.lineWidth = 3; g.beginPath(); g.moveTo(L + 150, 29); g.lineTo(L + 186, 29); g.stroke();
+                g.fillStyle = '#1f6f8b'; g.beginPath(); g.arc(L + 168, 29, 5, 0, 7); g.fill();
+                g.fillStyle = '#555'; g.fillText('종가', L + 194, 36);
+                g.textAlign = 'center';
+                // 막대(거래량)
+                hist.forEach((h, i) => {
+                    const bh = ph * h.volume / vmax, x = L + step * i + step * 0.22;
+                    g.fillStyle = '#dcdcdc'; g.fillRect(x, T + ph - bh, step * 0.56, bh);
+                    g.fillStyle = '#666'; g.fillText(Math.round(h.volume).toLocaleString('ko-KR'), L + step * (i + 0.5), T + ph - 8);
+                    const d = String(h.date);
+                    g.fillStyle = '#777'; g.fillText(`${d.slice(4, 6)}월 ${d.slice(6, 8)}일`, L + step * (i + 0.5), H - 22);
+                });
+                g.strokeStyle = '#bbb'; g.lineWidth = 1; g.beginPath(); g.moveTo(L, T + ph + 0.5); g.lineTo(W - R, T + ph + 0.5); g.stroke();
+                // 선(종가)
+                const pts = hist.map((h, i) => [L + step * (i + 0.5), T + ph * 0.9 - (ph * 0.9) * (h.close - lo) / (hi - lo)]);
+                g.strokeStyle = '#1f6f8b'; g.lineWidth = 4; g.beginPath();
+                pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.stroke();
+                pts.forEach(([x, y], i) => {
+                    g.fillStyle = '#1f6f8b'; g.beginPath(); g.arc(x, y, 6, 0, 7); g.fill();
+                    g.fillStyle = '#222'; g.font = 'bold 20px "Malgun Gothic", Arial';
+                    g.fillText(Math.round(hist[i].close).toLocaleString('ko-KR'), x, y - 14);
+                });
+                return c.toDataURL('image/png');
+            } catch (e) { return ''; }
+        }
+
         function buildReport() {
             const d = store || {};
             const s = d.stock || {};
             const inv = s.investor || {};
-            const f5 = inv['5d'] || {};
             const m = d.macroIndices || {};
-            const a = d.analysis || {};
-            const v = (x, k = 'value') => (x && x[k]) || '-';
-            const nd = '데이터 없음';
             const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
             const safeUrl = (u) => (/^https?:\/\//i.test(u || '') ? u : '');
-
-            // 뉴스: 최근 공시(DART) + 지씨셀 뉴스(최대 3건) + 국내 마감시황 1건 + NBI 뉴스(최대 2건) + 뉴욕증시 마감시황 1건 -> 날짜 최신순, 1건 = 1줄
-            // 형식: [11/16] 제목 (언론사)   (공시는 언론사·링크 없이 제목만)
             const mmdd = (x) => formatDateToMMDD(x);
-            const news = [
-                ...(s.disclosures || []).slice(0, 3).map((n) => ({ date: n.date, title: n.title, publisher: '', linkUrl: '' })),
-                ...(d.companyNews || []).slice(0, 3),
-                ...(d.marketNews || []).slice(0, 1),
-                ...(d.nbiNews || []).slice(0, 2),
-                ...(d.usMarketNews || []).slice(0, 1),
-            ].sort((x, y) => mmdd(y.date).localeCompare(mmdd(x.date)));
-            // 첫 줄: 금일 종가 지씨셀 10,100원 (▼ 0.98%), 일거래량 54,444주
+            const UP = '#d63031', DN = '#2563eb';
+            const num = (r) => { const n = parseFloat(String(r == null ? '' : r).replace(/[,%억원주]/g, '')); return Number.isFinite(n) ? n : null; };
+            // 값 문자열의 부호를 ▲/▼ 로 바꾼다 (0 이면 부호 없이). 반환: {text, html}
+            const arr = (r) => {
+                const str = String(r == null || r === '' ? '-' : r);
+                const n = num(str);
+                const body = str.replace(/^[+\-−]/, '');
+                if (n === null || n === 0) return { text: body.replace(/^[+-]/, ''), html: esc(body) };
+                const a = n > 0 ? '▲' : '▼';
+                return { text: a + body, html: `<span style="color:${n > 0 ? UP : DN}">${a}${esc(body)}</span>` };
+            };
+
+            // ---- 상태/라벨 ----
             const st = String(s.marketStatus || '');
-            const label = st.includes('장중') ? '현재가' : (st.includes('금일') ? '금일 종가' : '전 거래일 종가');
-            const pctRaw = String(s.ratio || '');
-            const pctNum = parseFloat(pctRaw);
-            const arrow = Number.isFinite(pctNum) ? (pctNum > 0 ? '▲' : (pctNum < 0 ? '▼' : '')) : '';
-            const head = `${label} 지씨셀 ${s.price || '-'} (${pctRaw ? arrow + pctRaw.replace(/^[+-]/, '') : '-'}), 일거래량 ${s.volume || '-'}`;
-
-            // ---- 주요 변동요인: 수집된 숫자로 문장 생성 (AI 요약과 무관하게 항상 같은 양식) ----
-            const sgn = (r) => { const n = parseFloat(String(r || '').replace(/,/g, '')); return Number.isFinite(n) ? Math.sign(n) : null; };
-            const pctOf = (r) => (r ? String(r) : '-');                       // "+0.41%" → deltaFmt 가 ▲0.41% 로 변환
-            const eokAbs = (x) => `${String(x || '0').replace(/^[+-]/, '').replace('억', '')}억원`;
             const live = st.includes('장중');
+            const label = live ? '현재가' : (st.includes('금일') ? '금일 종가' : '전 거래일 종가');
+            const ratioN = num(s.ratio);
+            const kospiN = m.kospi ? num(m.kospi.ratio) : null;
+            const nbiN = m.nbi ? num(m.nbi.ratio) : null;
+            const vr = s.volumeRatio;
 
-            // 1. 회사
-            const priceLabel = live ? '현재가' : label;
-            const c1 = `당사 ${priceLabel} ${s.price || '-'}(${pctOf(s.ratio)})으로 거래량 ${s.volume || '-'}를 ${live ? '기록 중이며' : '기록했으며'}`;
-            const who = [['외국인', inv.foreign], ['기관', inv.organ], ['개인', inv.personal]].filter(([, x]) => sgn(x) !== null);
-            const buy = who.filter(([, x]) => sgn(x) > 0), sell = who.filter(([, x]) => sgn(x) < 0);
-            const lst = (arr) => arr.map(([k, x]) => `${k} ${eokAbs(x)}`).join(', ');
-            let c2;
-            if (!who.length) c2 = '투자자별 수급 데이터 없음.';
-            else if (buy.length && sell.length) {
-                c2 = `${lst(buy)} 순매수한 반면 ` +
-                    (sell.length === 1 ? `${sell[0][0]}은 ${eokAbs(sell[0][1])}` : lst(sell)) + ' 순매도함.';
-            } else if (buy.length) c2 = `${lst(buy)} ${buy.length > 1 ? '모두 ' : ''}순매수함.`;
-            else if (sell.length) c2 = `${lst(sell)} ${sell.length > 1 ? '모두 ' : ''}순매도함.`;
-            else c2 = '주체별 순매매 없음.';
+            // ---- 요약 한 줄 (수집된 숫자로 생성) ----
+            const mkt = (n) => (n === null ? '' : (n <= -3 ? '급락' : (n <= -1 ? '하락' : (n >= 3 ? '급등' : (n >= 1 ? '상승' : '보합')))));
+            const trio = [];
+            if (m.nbi) trio.push(`미 NBI(${m.nbi.ratio})`);
+            if (m.kospi) trio.push(`국내 증시 ${mkt(kospiN)}(코스피 ${m.kospi.ratio})`);
+            let sum1 = '';
+            if (trio.length && ratioN !== null) {
+                const same = kospiN === null || Math.sign(kospiN) === Math.sign(ratioN) || ratioN === 0;
+                const mv = ratioN < 0 ? '조정' : '상승';
+                sum1 = trio.join(' 및 ') + (same ? ` 여파로 동반 ${mv}(${s.ratio})` : `와 달리 ${mv}(${s.ratio})`);
+            } else if (ratioN !== null) sum1 = `당사 ${label} ${s.ratio}`;
+            if (vr != null) {
+                const x = `20일 평균의 ${vr}배`;
+                if (vr >= 1.5) sum1 += `, 거래량은 ${x}로 급증하여 수급 변동성 확대`;
+                else if (vr < 0.8) sum1 += `, 다만 거래량은 ${x} 수준으로 ${ratioN < 0 ? '투매 성격은 제한적' : '상승 동력은 제한적'}`;
+                else sum1 += `, 거래량은 ${x} 수준`;
+            }
 
-            // 2. 업계
-            const dirWord = (a1, a2) => (a1 === a2 && a1 > 0 ? '상승' : (a1 === a2 && a1 < 0 ? '하락' : null));
-            const kq = m.kq26, hc = m.krxHc, nb = m.nbi, xb = m.xbi;
-            let i1, dDom = null;
-            if (kq && hc) {
-                dDom = dirWord(sgn(kq.ratio), sgn(hc.ratio));
-                i1 = `코스닥 제약(${pctOf(kq.ratio)})과 KRX 헬스케어(${pctOf(hc.ratio)}) ` + (dDom ? `모두 ${dDom}했으며,` : '등락이 엇갈렸으며,');
-            } else if (kq || hc) {
-                const one = kq ? ['코스닥 제약', kq] : ['KRX 헬스케어', hc];
-                dDom = sgn(one[1].ratio) > 0 ? '상승' : (sgn(one[1].ratio) < 0 ? '하락' : null);
-                i1 = `${one[0]}(${pctOf(one[1].ratio)})${dDom ? ' ' + dDom + '했으며,' : ' 보합이었으며,'}`;
-            } else i1 = '국내 업종 지수 데이터 없음.';
-            let i2;
-            if (nb && xb) {
-                const dUs = dirWord(sgn(nb.ratio), sgn(xb.ratio));
-                const tail = !dUs ? '는 등락이 엇갈림.' : (dUs === dDom ? `도 동반 ${dUs}함.` : `는 ${dUs}함.`);
-                i2 = `미국 전일 장 기준 NBI(${pctOf(nb.ratio)})와 XBI(${pctOf(xb.ratio)})${tail}`;
-            } else if (nb || xb) {
-                const one = nb ? ['NBI', nb] : ['XBI', xb];
-                const d1 = sgn(one[1].ratio) > 0 ? '상승' : (sgn(one[1].ratio) < 0 ? '하락' : '보합');
-                i2 = `미국 전일 장 기준 ${one[0]}(${pctOf(one[1].ratio)})는 ${d1}함.`;
-            } else i2 = '미국 바이오 지수 데이터 없음.';
+            const line2 = `당사 ${label} ${s.price || '-'}(${arr(s.ratio).text}), 거래량 ${s.volume || '-'}` + (vr != null ? `(20일 평균 대비 ${vr}배)` : '');
+            const line2h = `당사 ${label} ${esc(s.price || '-')}(${arr(s.ratio).html}), 거래량 ${esc(s.volume || '-')}` + (vr != null ? `(20일 평균 대비 ${vr}배)` : '');
+            const supply = [['외국인', inv.foreign], ['기관', inv.organ], ['개인', inv.personal]];
+            const supText = '수급: ' + supply.map(([k, x]) => `${k} ${arr(x).text}`).join(' / ');
+            const supHtml = '수급: ' + supply.map(([k, x]) => `${k} ${arr(x).html}`).join(' / ');
+            const idx = (pairs) => pairs.filter(([, x]) => x);
+            const idxText = (pairs) => idx(pairs).map(([k, x]) => `${k} ${x.value}(${arr(x.ratio).text})`).join(', ');
+            const idxHtml = (pairs) => idx(pairs).map(([k, x]) => `${k} ${esc(x.value)}(${arr(x.ratio).html})`).join(', ');
+            const row1 = [['코스닥', m.kosdaq], ['코스피', m.kospi]];
+            const row2 = [['코스닥 제약', m.kq26], ['KRX건강', m.krxHc], ['NBI', m.nbi]];
 
-            // 3. 매크로
-            const idxPart = [['코스피', m.kospi], ['코스닥', m.kosdaq]].filter(([, x]) => x)
-                .map(([k, x]) => `${k} ${x.value}(${pctOf(x.ratio)})`).join(', ');
-            const m1 = idxPart ? `${idxPart}${live ? '로 거래 중이며' : '로 마감했고'}` : '국내 지수 데이터 없음.';
-            const mp = [];
-            if (m.usdKrw) mp.push(`원/달러 환율은 ${m.usdKrw.value}원(${pctOf(m.usdKrw.change || m.usdKrw.ratio)})`);
-            if (m.us10y) mp.push(`미국 전일 장 기준 10년물 금리는 ${m.us10y.value}(${pctOf(m.us10y.change || m.us10y.ratio)})`);
-            const m2 = mp.length ? `${mp.join(', ')} 기록함.` : '환율·금리 데이터 없음.';
-
-            const ana = [
-                ['회사', [c1, c2]],
-                ['업계 (코스닥 제약/NBI)', [i1, i2]],
-                ['매크로 (코스피/코스닥)', [m1, m2]],
-            ];
-
-            // 뉴스: 박스 안, [MM/DD] 제목(링크) — 언론사 표기 없음
-            const newsText2 = news.length
-                ? news.map((n) => `   [${mmdd(n.date)}] ${n.title}${safeUrl(n.linkUrl) ? ' ▶ ' + n.linkUrl : ''}`).join('\n')
-                : '   최근 뉴스 없음';
-            const newsHtml2 = news.length
-                ? news.map((n) => {
-                    const t = esc(n.title);
-                    const link = safeUrl(n.linkUrl) ? `<a href="${esc(n.linkUrl)}" style="color:#1f5c99">${t}</a>` : t;
-                    return `<div>[${esc(mmdd(n.date))}] ${link}</div>`;
-                }).join('')
-                : '<div>최근 뉴스 없음</div>';
-
-            // 증권사 리포트: (MM/DD, 증권사 애널리스트) 제목 + → 요지
-            const brokers = (d.brokerReports || []).slice(0, 4);
+            // ---- 업계 언론 보도 및 증권사 보고서 발간 동향 ----
             const brief = (t) => {
                 const x = String(t || '').replace(/\s+/g, ' ').trim();
                 if (!x) return '';
-                const m = x.match(/^(.{20,90}?[.다음임함])(\s|$)/);
-                return m ? m[1] : (x.length > 80 ? x.slice(0, 80) + '…' : x);
+                const mm = x.match(/^(.{20,90}?[.다음임함])(\s|$)/);
+                return mm ? mm[1] : (x.length > 80 ? x.slice(0, 80) + '…' : x);
             };
-            const bWho = (b) => [b.press, b.analyst].filter(Boolean).join(' ');
-            const brokerText = brokers.length
-                ? brokers.map((b) => `   (${mmdd(b.date)}, ${bWho(b)}) ${b.title}${safeUrl(b.linkUrl) ? ' ▶ ' + b.linkUrl : ''}` + (brief(b.summary) ? `\n     → ${brief(b.summary)}` : '')).join('\n')
-                : '';
-            const brokerHtml = brokers.length
-                ? brokers.map((b) => {
-                    const t = esc(b.title);
-                    const link = safeUrl(b.linkUrl) ? `<a href="${esc(b.linkUrl)}" style="color:#1f5c99">${t}</a>` : t;
-                    return `<div>(${esc(mmdd(b.date))}, ${esc(bWho(b))}) ${link}</div>` + (brief(b.summary) ? `<div>→ ${esc(brief(b.summary))}</div>` : '');
-                }).join('')
-                : '';
+            const press = (p) => String(p || '').replace(/^www\./, '');
+            const items = [
+                ...[...(d.companyNews || []).slice(0, 3), ...(d.nbiNews || []).slice(0, 2)]
+                    .map((n) => ({ date: n.date, who: press(n.publisher), title: n.title, url: n.linkUrl, sum: n.summary || '' })),
+                ...(d.brokerReports || []).slice(0, 4)
+                    .map((b) => ({ date: b.date, who: [b.press, b.analyst].filter(Boolean).join(' '), title: b.title, url: b.linkUrl, sum: brief(b.summary) })),
+            ].sort((x, y) => mmdd(y.date).localeCompare(mmdd(x.date)));
+            const itText = items.map((n) => `(${mmdd(n.date)}${n.who ? ', ' + n.who : ''})\n${n.title}${safeUrl(n.url) ? ' ▶ ' + n.url : ''}` + (n.sum ? `\n→ ${n.sum}` : '')).join('\n\n') || '최근 보도 없음';
+            const itHtml = items.map((n) => {
+                const t = esc(n.title);
+                const link = safeUrl(n.url) ? `<a href="${esc(n.url)}" style="color:#7b3f7b">${t}</a>` : t;
+                return `<div style="margin-top:10px"><div>(${esc(mmdd(n.date))}${n.who ? ', ' + esc(n.who) : ''})</div><div>${link}</div>` +
+                    (n.sum ? `<div><b>→</b> ${esc(n.sum)}</div>` : '') + '</div>';
+            }).join('') || '<div>최근 보도 없음</div>';
+
+            const hist = s.history || [];
+            const histText = hist.length ? '- 최근 5거래일 종가(거래량): ' + hist.map((h) => `${String(h.date).slice(4, 6)}/${String(h.date).slice(6, 8)} ${Math.round(h.close).toLocaleString('ko-KR')}원(${Math.round(h.volume).toLocaleString('ko-KR')}주)`).join(', ') + '\n' : '';
+            const img = chartPng(hist);
 
             const dashUrl = `${location.origin}/`;
-            const color = (kk, t) => kk === 'up' ? `<span style="color:#d63031">${t}</span>` : (kk === 'down' ? `<span style="color:#2563eb">${t}</span>` : t);
-
             const text =
-`${head}
+`■ 금일 시장 요약
 
-- 주요 변동요인
+- ${sum1}
+- ${line2}
+${histText}- ${supText}
+- ${idxText(row1)}
+- ${idxText(row2)}
 
-${ana.map(([k, ls], i) => `   ${i + 1}. ${k}\n${ls.map((x) => '      ' + deltaFmt(x)).join('\n')}`).join('\n')}
+■ 업계 언론 보도 및 증권사 보고서 발간 동향
 
-${newsText2}${brokerText ? `\n\n- 증권사 리포트\n${brokerText}` : ''}
+${itText}
 
 지씨셀 IR 일일보고 (${dashUrl})`;
 
             const html =
 `<div style="font-family:'Malgun Gothic',Arial,sans-serif;font-size:14px;line-height:1.7;color:#111">
-<div><b>${esc(head)}</b></div>
-<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-top:14px;width:100%;max-width:820px"><tr><td style="border:1px solid #000;padding:8px 14px 10px 14px">
-<div>- 주요 변동요인</div>
-<ol style="margin:12px 0 0 0;padding-left:44px">${ana.map(([k, ls]) => `<li style="margin-bottom:2px">${esc(k)}${ls.map((x) => `<div style="margin-left:4px">${deltaFmt(esc(x), color)}</div>`).join('')}</li>`).join('')}</ol>
-<div style="margin:16px 0 0 48px">${newsHtml2}</div>
-${brokerHtml ? `<div style="margin:16px 0 0 0">- 증권사 리포트</div><div style="margin:4px 0 0 48px">${brokerHtml}</div>` : ''}
-</td></tr></table>
-<div style="margin-top:12px"><a href="${esc(dashUrl)}" style="color:#1f5c99">지씨셀 IR 일일보고</a> (<a href="${esc(dashUrl)}" style="color:#1f5c99">${esc(dashUrl)}</a>)</div>
+<div style="font-size:15px"><b>■ 금일 시장 요약</b></div>
+<div style="margin:8px 0 0 12px"><b>- ${esc(sum1)}</b></div>
+<div style="margin:2px 0 0 12px">- ${line2h}</div>
+${img ? `<div style="margin:8px 0 8px 12px"><img src="${img}" width="520" alt="최근 5거래일 종가·거래량" style="border:1px solid #ccc"></div>` : ''}
+<div style="margin:2px 0 0 12px">- ${supHtml}</div>
+<div style="margin:2px 0 0 12px">- ${idxHtml(row1)}</div>
+<div style="margin:2px 0 0 12px">- ${idxHtml(row2)}</div>
+<div style="margin-top:22px;font-size:15px"><b>■ 업계 언론 보도 및 증권사 보고서 발간 동향</b></div>
+${itHtml}
+<div style="margin-top:16px"><a href="${esc(dashUrl)}" style="color:#1f5c99">지씨셀 IR 일일보고</a> (<a href="${esc(dashUrl)}" style="color:#1f5c99">${esc(dashUrl)}</a>)</div>
 </div>`;
             return { text, html };
         }

@@ -237,6 +237,11 @@ def _with_avg(q, rows, i):
             avg = sum(past) / len(past)
             q["avgVolume20"] = f"{avg:,.0f}주"
             q["volumeRatio"] = round(abs(vol) / avg, 1) if avg else None
+        if i >= 0:  # 최근 5거래일 종가·거래량 (보고서 이메일 그래프용, 오래된 순)
+            q["history"] = [
+                {"date": r["dt"], "close": abs(num(r.get("cur_prc")) or 0), "volume": abs(num(r.get("trde_qty")) or 0)}
+                for r in reversed(rows[i:i + 5])
+            ]
     except Exception as e:  # noqa: BLE001
         print(f"[경고] 20일 평균 거래량 계산 실패: {e}")
     return q

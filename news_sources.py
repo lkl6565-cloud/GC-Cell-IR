@@ -520,8 +520,30 @@ def broker_reports(limit=5, company_days=60, industry_days=7, max_pages=12):
     if not items and errors:
         raise RuntimeError("; ".join(errors))
     items.sort(key=lambda x: x["date"], reverse=True)
+    items = items[:max(limit, 4)]
+    _broker_fill_summary(items)
     _broker_cache["ts"], _broker_cache["items"] = time.time(), items
     return items[:limit]
+
+
+def _broker_fill_summary(items):
+    """상세 JSON 의 본문 앞부분을 summary 로 채운다 (실패해도 무시)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(it):
+        try:
+            rid = it["linkUrl"].rstrip("/").split("/")[-1]
+            kind = "company" if "/company/" in it["linkUrl"] else "industry"
+            r = requests.get(f"https://m.stock.naver.com/api/research/{kind}/{rid}", timeout=10,
+                             headers={"User-Agent": "Mozilla/5.0"})
+            c = (r.json().get("researchContent") or {}).get("content") or ""
+            c = re.sub(r"^(Part \d+|Intro|Summary)\s+", "", re.sub(r"\s+", " ", c).strip())
+            it["summary"] = c[:300]
+        except Exception as e:  # noqa: BLE001
+            print(f"[경고] 리포트 요지 조회 실패: {e}")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(one, items))
 
 
 def broker_debug(q="", w=700):
