@@ -537,7 +537,8 @@ def _broker_fill_summary(items):
             r = requests.get(f"https://m.stock.naver.com/api/research/{kind}/{rid}", timeout=10,
                              headers={"User-Agent": "Mozilla/5.0"})
             c = (r.json().get("researchContent") or {}).get("content") or ""
-            c = re.sub(r"^(Part \d+|Intro|Summary)\s+", "", re.sub(r"\s+", " ", c).strip())
+            c = unescape(re.sub(r"<[^>]+>", " ", c)).replace("\xa0", " ")
+            c = re.sub(r"^(Part \d+|Intro|Summary|▶)\s+", "", re.sub(r"\s+", " ", c).strip())
             it["summary"] = c[:300]
         except Exception as e:  # noqa: BLE001
             print(f"[경고] 리포트 요지 조회 실패: {e}")
