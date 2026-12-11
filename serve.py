@@ -161,7 +161,34 @@ def build_payload():
     data["analysis"] = {**md.analysis_block(data), "is_ai": False, "ai_pending": True}
     data["warnings"] = warnings
     _start_ai(data)
+    _start_oneliners(data)
     return data
+
+
+def _oneliner_items(data):
+    out = []
+    for key, kind in (("companyNews", "뉴스"), ("nbiNews", "뉴스"), ("brokerReports", "증권사 리포트")):
+        for it in (data.get(key) or [])[:3]:
+            it["kind"] = kind
+            out.append(it)
+    return out
+
+
+def _start_oneliners(data):
+    """뉴스·증권사 리포트 기사별 한 줄 요약(Gemini). 캐시분은 즉시 붙이고, 나머지는 백그라운드에서 만들어 붙인다."""
+    items = _oneliner_items(data)
+    md.apply_oneliners(items)
+    if all(it.get("aiSummary") for it in items):
+        return
+
+    def run():
+        try:
+            md.ai_oneliners(items)
+            md.apply_oneliners(items)
+        except Exception as e:  # noqa: BLE001
+            print(f"[경고] 기사별 요약 스레드 실패: {e}")
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 _ai_running = threading.Lock()

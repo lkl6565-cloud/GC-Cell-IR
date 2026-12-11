@@ -897,9 +897,9 @@
             const company = (d.companyNews || []).slice(0, 2), industry = (d.nbiNews || []).slice(0, 3);
             const newsPick = [...company, ...industry].filter((n, i, arr) => arr.findIndex((y) => y.title === n.title) === i).slice(0, 3);
             const items = [
-                ...newsPick.map((n) => ({ date: n.date, who: press(n.publisher), title: n.title, url: n.linkUrl, sum: oneLine(n.summary, n.title) })),
+                ...newsPick.map((n) => ({ date: n.date, who: press(n.publisher), title: n.title, url: n.linkUrl, sum: n.aiSummary || oneLine(n.summary, n.title) })),
                 ...(d.brokerReports || []).slice(0, 3)
-                    .map((b) => ({ date: b.date, who: [b.press, b.analyst].filter(Boolean).join(' '), title: b.title, url: b.linkUrl, sum: oneLine(b.summary, b.title) })),
+                    .map((b) => ({ date: b.date, who: [b.press, b.analyst].filter(Boolean).join(' '), title: b.title, url: b.linkUrl, sum: b.aiSummary || oneLine(b.summary, b.title) })),
             ];
             const itText = items.map((n) => `(${mmdd(n.date)}, ${n.who || '-'}) ${n.title}${safeUrl(n.url) ? ' ▶ ' + n.url : ''}` + (n.sum ? `\n${n.sum}` : '')).join('\n\n') || '최근 보도 없음';
             const itHtml = items.map((n) => {

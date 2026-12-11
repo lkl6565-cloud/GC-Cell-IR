@@ -542,6 +542,7 @@ def _broker_fill_summary(items):
             c = unescape(re.sub(r"<[^>]+>", " ", c)).replace("\xa0", " ")
             c = re.sub(r"^(Part \d+|Intro|Summary|▶)\s+", "", re.sub(r"\s+", " ", c).strip())
             it["summary"] = c[:300]
+            it["body"] = c[:1500]
         except Exception as e:  # noqa: BLE001
             print(f"[경고] 리포트 요지 조회 실패: {e}")
 

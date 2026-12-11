@@ -751,6 +751,66 @@ def ai_analysis(data):
     return out
 
 
+# ---------- 뉴스·증권사 리포트 기사별 한 줄 요약 (Gemini) ----------
+_ONELINER = {}  # 제목 -> 한 줄 요약 (프로세스 동안 캐시)
+_ONELINER_LOCK = threading.Lock()
+
+
+def apply_oneliners(items):
+    """캐시에 있는 한 줄 요약을 항목(aiSummary)에 붙인다."""
+    for it in items:
+        s = _ONELINER.get(it.get("title"))
+        if s:
+            it["aiSummary"] = s
+
+
+def ai_oneliners(items):
+    """items: 뉴스·리포트 dict 목록(title, summary/body, kind). 캐시에 없는 것만 Gemini 1회 호출로 한 줄씩 만든다.
+    제공된 제목·본문 발췌에 있는 내용만 쓰도록 하며, 실패해도 예외를 올리지 않는다."""
+    key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    if not key:
+        return
+    with _ONELINER_LOCK:
+        todo = [it for it in items if it.get("title") and it["title"] not in _ONELINER][:12]
+        if not todo:
+            return
+        if time.time() < _AI_CACHE["fail_until"]:
+            return
+        from google import genai
+
+        payload = {str(i): {"구분": it.get("kind") or "뉴스", "제목": it["title"],
+                            "본문 발췌": (it.get("body") or it.get("summary") or "")[:1200] or "없음"}
+                   for i, it in enumerate(todo)}
+        prompt = (
+            "코스닥 상장사 IR 담당자가 경영진에게 보고하는 '업계 언론 보도 및 증권사 보고서 발간 동향'에 쓸 기사별 한 줄 요약을 작성하세요.\n"
+            "규칙: 각 항목을 한국어 한 문장(60자 안팎, 최대 90자)으로 요약. 제공된 제목과 본문 발췌에 있는 내용만 사용하고, "
+            "없는 사실(수치·전망·투자의견·목표가·원인)은 추측해 쓰지 않음. 제목을 그대로 반복하지 말고 핵심 내용·시사점을 압축. "
+            "개조식 명사형으로 끝맺음(~함, ~임, ~확대, ~전망 등), '~습니다' 금지. 본문 발췌가 없으면 제목에서 읽히는 내용만 짧게 정리.\n"
+            '반드시 JSON 한 개로만 답하세요: {"0": "요약", "1": "요약"} (키는 입력의 번호, 값 안의 큰따옴표는 \\" 로 이스케이프)\n\n'
+            + json.dumps(payload, ensure_ascii=False)
+        )
+        try:
+            try:
+                client = genai.Client(api_key=key, http_options={"timeout": int(os.environ.get("AI_TIMEOUT_MS") or 35000)})
+            except Exception:  # noqa: BLE001
+                client = genai.Client(api_key=key)
+            resp = _gemini_generate(client, prompt)
+            text = re.sub(r"^```(?:json)?\s*|\s*```$", "", (resp.text or "").strip())
+            try:
+                d = json.loads(text)
+            except Exception:  # noqa: BLE001
+                d = {k: v for k, v in re.findall(r'"(\d+)"\s*:\s*"(.*?)"\s*(?:,|\})', text, re.S)}
+            for i, it in enumerate(todo):
+                v = str(d.get(str(i), "")).strip().replace('\\"', '"')
+                if v:
+                    _ONELINER[it["title"]] = v[:120]
+        except Exception as e:  # noqa: BLE001
+            msg = str(e)
+            print(f"[경고] 기사별 한 줄 요약 실패: {msg[:160]}")
+            if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+                _AI_CACHE["fail_until"], _AI_CACHE["fail_why"] = time.time() + AI_COOLDOWN, "한도 초과"
+
+
 # ---------- 분석 문구 / HTML / 메일 ----------
 def analysis_block(data):
     """숫자 기반 자동 문구 (AI 요약을 쓰지 않을 때). 해석·전망 없이 수집된 값만 나열."""
