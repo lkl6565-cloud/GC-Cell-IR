@@ -1003,11 +1003,29 @@
                 return k ? PRESS[k] : (/[가-힣]/.test(h) ? p : (ko || h.split('.')[0]));
             };
             // 본문 요약 한 줄: 문장 단위로 80자 안팎에서 끊는다
+            // 발췌문 어미를 IR 개조식(~함/~했음/~분석됨)으로 변환
+            const irTone = (x) => {
+                x = String(x).replace(/…$/, '').trim();
+                const R = [
+                    [/것으로 (분석|전망|예상|관측|평가|판단|보)(된|했|한)다\.?$/, (m, a, b) => `것으로 ${a === '보' ? '보임' : a + '됨'}`],
+                    [/(밝혔|말했|강조했|설명했|발표했|전했|언급했|밝힌|주장했)다\.?$/, (m, a) => `${a.replace(/(했|혔|한)$/, '')}${/혔$/.test(a) ? '힘' : '함'}`.replace(/밝힘$/, '밝힘')],
+                    [/(했|됐|였|있었|없었|높였|낮췄|늘었|줄었|올랐|내렸|이었)다\.?$/, (m, a) => a + '음'],
+                    [/(한|된|인|있는|없는)다\.?$/, (m, a) => a.replace(/(한|된)$/, (c) => c === '한' ? '함' : '됨').replace(/인$/, '임').replace(/(있는|없는)$/, (c) => c.slice(0, -1) + '음')],
+                    [/(이다|이었다)\.?$/, () => '임'],
+                    [/(습니다|ㅂ니다)\.?$/, () => '음'],
+                    [/(했|됐|겠)습니다\.?$/, (m, a) => a + '음'],
+                    [/(있|없)다\.?$/, (m, a) => a + '음'],
+                    [/하다\.?$/, () => '함'],
+                    [/다\.?$/, () => ''],
+                ];
+                for (const [re, f] of R) if (re.test(x)) return x.replace(re, f);
+                return x.replace(/[.]$/, '');
+            };
             const oneLine = (t, title) => {
                 let x = String(t || '').replace(/\s+/g, ' ').trim();
                 if (!x || x === String(title || '').trim()) return '';
                 const mm = x.match(/^(.{25,100}?[.다음임함요])(\s|$)/);
-                return mm ? mm[1] : (x.length > 90 ? x.slice(0, 90) + '…' : x);
+                return irTone(mm ? mm[1] : (x.length > 90 ? x.slice(0, 90) + '…' : x));
             };
             const company = (d.companyNews || []).slice(0, 2), industry = (d.nbiNews || []).slice(0, 3);
             const newsPick = [...company, ...industry].filter((n, i, arr) => arr.findIndex((y) => y.title === n.title) === i).slice(0, 3);
