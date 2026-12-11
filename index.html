@@ -331,11 +331,12 @@
                     <label class="block text-zinc-400 mb-1 font-medium">미리보기 (그래프 포함 · "하이퍼링크 본문 복사"로 붙여넣으면 이 모습 그대로)</label>
                     <div id="email-preview" class="bg-white text-black rounded-xl p-4 overflow-x-auto" style="color:#111"></div>
                 </div>
-                <p class="text-[10px] text-zinc-500">버튼을 누르면 사용 중인 메일 앱이 열립니다. 매일 자동 발송은 별도로 설정된 주소로 나갑니다.</p>
+                <p class="text-[10px] text-zinc-500">"메일 앱 열기"는 그래프 포함 본문을 복사하고 새 메일을 엽니다(붙여넣기 Ctrl+V). "메일 파일(.eml)"은 그래프가 들어간 작성용 메일 파일을 받습니다. 매일 자동 발송은 별도로 설정된 주소로 나갑니다.</p>
             </div>
             <div class="flex space-x-2 pt-2">
                 <button onclick="closeEmailModal()" class="flex-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 py-2.5 rounded-xl text-xs font-semibold transition-all">취소</button>
                 <button onclick="sendEmail()" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white py-2.5 rounded-xl text-xs font-semibold transition-all shadow-lg shadow-emerald-950/50">메일 앱 열기</button>
+                <button onclick="downloadEml()" class="flex-1 bg-zinc-700 hover:bg-zinc-600 text-white py-2.5 rounded-xl text-xs font-semibold transition-all">메일 파일(.eml)</button>
                 <button onclick="copyRichEmail()" class="flex-1 bg-zinc-700 hover:bg-zinc-600 text-white py-2.5 rounded-xl text-xs font-semibold transition-all">하이퍼링크 본문 복사</button>
             </div>
         </div>
@@ -920,18 +921,57 @@ ${itHtml}
             return { text, html };
         }
 
-        // 메일 앱 열기: 일반 텍스트 본문 (뉴스는 한 줄에 제목 + 링크 주소)
-        function sendEmail() {
+        // 메일 앱 열기: mailto 는 그림·서식을 못 실으므로, 서식 본문(그래프 포함)을 클립보드에 복사한 뒤 빈 새 메일을 연다 → 본문에 Ctrl+V
+        async function sendEmail() {
             const email = $('recipient-email').value.trim();
             const subject = $('email-subject').value;
-            const { text } = buildReport();
-            const link = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`;
+            const { text, html } = buildReport();
+            let copied = false;
+            try {
+                await navigator.clipboard.write([new ClipboardItem({
+                    'text/html': new Blob([html], { type: 'text/html' }),
+                    'text/plain': new Blob([text], { type: 'text/plain' }),
+                })]);
+                copied = true;
+            } catch (e) { /* 복사 실패 시 아래에서 텍스트 본문으로 대체 */ }
+            const body = copied ? '' : text;
+            const link = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}` + (body ? `&body=${encodeURIComponent(body)}` : '');
             const tmp = document.createElement('a');
             tmp.href = link;
             document.body.appendChild(tmp);
             tmp.click();
             document.body.removeChild(tmp);
+            if (copied) alert('보고서(그래프 포함)를 복사했습니다. 열린 메일 본문을 클릭하고 Ctrl+V 로 붙여넣으세요.');
             closeEmailModal();
+        }
+
+        // .eml 파일: 그래프를 본문에 넣은 임시 보관(미발송) 메일 → 더블클릭하면 Outlook 등에서 작성 창으로 열림
+        function downloadEml() {
+            const email = $('recipient-email').value.trim();
+            const subject = $('email-subject').value;
+            let { text, html } = buildReport();
+            const m = html.match(/src="data:image\/png;base64,([^"]+)"/);
+            const b64 = (str) => btoa(unescape(encodeURIComponent(str))).replace(/.{1,76}/g, '$&\r\n');
+            const enc = (str) => `=?UTF-8?B?${btoa(unescape(encodeURIComponent(str)))}?=`;
+            const B1 = '----=_rel_' + Date.now(), B2 = '----=_alt_' + Date.now();
+            let htmlBody = html;
+            if (m) htmlBody = html.replace(/src="data:image\/png;base64,[^"]+"/, 'src="cid:chart5d"');
+            const parts = [
+                'X-Unsent: 1', email ? `To: ${email}` : 'To: ', `Subject: ${enc(subject)}`, 'MIME-Version: 1.0',
+                `Content-Type: multipart/related; boundary="${B1}"`, '',
+                `--${B1}`, `Content-Type: multipart/alternative; boundary="${B2}"`, '',
+                `--${B2}`, 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', b64(text),
+                `--${B2}`, 'Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', b64(`<html><body>${htmlBody}</body></html>`),
+                `--${B2}--`, '',
+            ];
+            if (m) parts.push(`--${B1}`, 'Content-Type: image/png; name="chart5d.png"', 'Content-Transfer-Encoding: base64', 'Content-ID: <chart5d>', 'Content-Disposition: inline; filename="chart5d.png"', '', m[1].replace(/.{1,76}/g, '$&\r\n'));
+            parts.push(`--${B1}--`, '');
+            const blob = new Blob([parts.join('\r\n')], { type: 'message/rfc822' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = `지씨셀_IR일일보고_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.eml`;
+            document.body.appendChild(a); a.click(); document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(a.href), 5000);
         }
 
         // 하이퍼링크 본문 복사: 뉴스 제목에 링크가 걸린 서식 그대로 복사 -> 메일 본문에 붙여넣기(Ctrl+V)
