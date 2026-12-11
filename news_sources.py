@@ -497,3 +497,23 @@ def broker_debug(q="", w=700):
         except Exception as e:  # noqa: BLE001
             out[name] = {"error": str(e)}
     return out
+
+
+def broker_debug2():
+    """네이버 증권 구(舊) 리서치 페이지(서버 렌더링) 접근 진단 (/api/broker-debug2)."""
+    urls = {
+        "company_legacy": "https://finance.naver.com/research/company_list.naver?searchType=itemCode&itemName=%C1%F6%BE%BE%BC%BF&itemCode=144510",
+        "industry_legacy": "https://finance.naver.com/research/industry_list.naver",
+    }
+    out = {}
+    for name, url in urls.items():
+        try:
+            r = requests.get(url, timeout=12, headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "ko-KR,ko;q=0.9"}, allow_redirects=True)
+            r.encoding = "euc-kr"
+            t = r.text
+            i = t.find('class="type_1"')
+            out[name] = {"status": r.status_code, "finalUrl": r.url, "len": len(t), "hasTable": i >= 0,
+                         "tableHead": re.sub(r"\s+", " ", t[i:i + 1800]) if i >= 0 else t[:300]}
+        except Exception as e:  # noqa: BLE001
+            out[name] = {"error": str(e)}
+    return out

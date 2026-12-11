@@ -254,6 +254,11 @@ def api_broker_debug(q: str = "", w: int = 700):
     return JSONResponse(content=ns.broker_debug(q, min(w, 3000)))
 
 
+@app.get("/api/broker-debug2")
+def api_broker_debug2():
+    return JSONResponse(content=ns.broker_debug2())
+
+
 @app.get("/data.json")
 def api_data():
     return JSONResponse(content=get_payload(force=False))
