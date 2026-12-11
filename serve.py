@@ -249,6 +249,11 @@ def api_analysis():
     })
 
 
+@app.get("/api/broker-debug")
+def api_broker_debug():
+    return JSONResponse(content=ns.broker_debug())
+
+
 @app.get("/data.json")
 def api_data():
     return JSONResponse(content=get_payload(force=False))
