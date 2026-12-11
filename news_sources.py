@@ -434,6 +434,47 @@ def bio_keyword_news(limit=3, exclude=None):
     return out
 
 
+# ---------- 언론사 국문명 (도메인 -> 사이트 이름, 홈페이지 og:site_name/<title> 에서 읽고 캐시) ----------
+_PRESS_NAME = {}
+
+
+def resolve_press(host):
+    host = (host or "").strip().lower().removeprefix("www.")
+    if not host or re.search(r"[가-힣]", host) or "." not in host:
+        return host
+    if host in _PRESS_NAME:
+        return _PRESS_NAME[host]
+    name = ""
+    try:
+        r = requests.get(f"https://{host}/", timeout=4, headers={"User-Agent": "Mozilla/5.0"})
+        r.encoding = r.apparent_encoding or r.encoding
+        t = r.text[:60000]
+        m = re.search(r'<meta[^>]+property=["\']og:site_name["\'][^>]+content=["\']([^"\']+)', t, re.I) or \
+            re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:site_name', t, re.I)
+        if m:
+            name = unescape(m.group(1)).strip()
+        else:
+            m = re.search(r"<title[^>]*>([^<]+)", t, re.I)
+            if m:
+                name = re.split(r"\s[-|:·]\s|[-|:·]\s", unescape(m.group(1)).strip())[0].strip()
+    except Exception as e:  # noqa: BLE001
+        print(f"[경고] 언론사명 조회 실패({host}): {e}")
+    if not re.search(r"[가-힣]", name) or len(name) > 20:
+        name = ""
+    _PRESS_NAME[host] = name
+    return name
+
+
+def add_press_names(items):
+    """뉴스 항목에 pressKo(국문 언론사명)를 붙인다. 병렬·캐시, 실패하면 비워 둔다."""
+    from concurrent.futures import ThreadPoolExecutor
+    hosts = {it.get("publisher") for it in items if it.get("publisher")}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        names = dict(zip(hosts, pool.map(resolve_press, hosts)))
+    for it in items:
+        it["pressKo"] = names.get(it.get("publisher")) or ""
+
+
 # ---------- 증권사 리포트 (네이버 증권 리서치 = FnGuide·각 증권사 공개 리포트) ----------
 # 지씨셀 종목 리포트 + 제약·바이오 산업 리포트. 서버 렌더링 HTML 을 읽는다 (로그인 불필요).
 # 사이트 개편으로 CSS 클래스 접두어가 바뀌어도 되도록 접미어(_title, _date ...)만 보고 찾는다.

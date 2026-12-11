@@ -162,6 +162,7 @@ def build_payload():
     # 우선 숫자 기반 자동 문구로 응답하고, AI 가 끝나면 캐시 데이터의 analysis 를 교체 → 화면이 잠시 뒤 다시 불러감
     data["analysis"] = {**md.analysis_block(data), "is_ai": False, "ai_pending": True}
     data["warnings"] = warnings
+    _safe(lambda: ns.add_press_names((company_news or []) + (nbi_news or [])), None, "언론사명", warnings)
     _start_ai(data)
     _start_oneliners(data)
     return data
