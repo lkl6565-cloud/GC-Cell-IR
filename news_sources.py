@@ -424,9 +424,10 @@ def bio_keyword_news(limit=3, exclude=None):
     out, seen = [], set()
     for x in pool:
         t = _norm_title(x["title"])
-        if x.get("date") != today or t in ex or t in seen:
+        head = re.split(r"[\s,·'\"‘’“”]+", t)[0]  # 같은 회사 소식의 중복 기사(첫 단어 동일)는 1건만
+        if x.get("date") != today or t in ex or t in seen or head in seen:
             continue
-        seen.add(t)
+        seen.update((t, head))
         out.append(x)
         if len(out) >= limit:
             break
