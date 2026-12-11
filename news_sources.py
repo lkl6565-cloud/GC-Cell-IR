@@ -449,31 +449,72 @@ def _fetch_html(url):
     return r.text
 
 
-def broker_reports(limit=5, company_days=60, industry_days=7):
+BROKER_API = "https://m.stock.naver.com/api/research/{kind}?page={page}&pageSize={size}"
+BROKER_CODE = "144510"
+
+
+def _broker_rows(kind, page, size=100):
+    """네이버 증권 리서치 JSON(모바일 API). 목록 화면은 JS로 그려져 HTML에는 없으므로 이 API를 쓴다."""
+    r = requests.get(BROKER_API.format(kind=kind, page=page, size=size), timeout=12,
+                     headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "ko-KR,ko;q=0.9"})
+    r.raise_for_status()
+    d = r.json()
+    return d if isinstance(d, list) else []
+
+
+def _broker_item(x, kind):
+    rid = x.get("researchId")
+    return {
+        "date": x.get("writeDate") or "",
+        "title": x.get("title") or "",
+        "press": x.get("brokerName") or "",
+        "analyst": "",
+        "summary": "",
+        "industry": x.get("category") or "",
+        "linkUrl": f"https://stock.naver.com/research/{kind}/{rid}" if rid else "",
+        "kind": "종목" if kind == "company" else "산업",
+    }
+
+
+def broker_reports(limit=5, company_days=60, industry_days=7, max_pages=12):
     """증권사 리포트: 지씨셀 종목 리포트(최근 company_days일) + 제약·바이오 산업 리포트(최근 industry_days일), 최신순.
-    각 항목에 kind('종목'/'산업')를 붙인다. 한쪽이 실패해도 다른 쪽은 돌려준다. 30분 캐시."""
+    네이버 리서치 JSON API 사용(종목 필터가 없어 전체 목록을 최신순으로 넘기며 지씨셀만 추림). 한쪽이 실패해도 다른 쪽은 돌려준다. 30분 캐시."""
     if _broker_cache["items"] is not None and time.time() - _broker_cache["ts"] < BROKER_TTL:
         return _broker_cache["items"][:limit]
     today = datetime.now(KST).date()
 
-    def within(it, days):
+    def age(it):
         try:
-            return (today - datetime.strptime(it["date"], "%Y-%m-%d").date()).days <= days
+            return (today - datetime.strptime(it["date"], "%Y-%m-%d").date()).days
         except ValueError:
-            return False
+            return 9999
 
     items, errors = [], []
-    try:
-        for it in parse_research_list(_fetch_html(BROKER_COMPANY_URL)):
-            if within(it, company_days):
-                items.append({**it, "kind": "종목"})
+    try:  # 종목: 최신순 목록을 company_days 보다 오래된 날짜가 나올 때까지(최대 max_pages 쪽)
+        for page in range(1, max_pages + 1):
+            rows = _broker_rows("company", page)
+            if not rows:
+                break
+            for x in rows:
+                it = _broker_item(x, "company")
+                if str(x.get("itemCode")) == BROKER_CODE and age(it) <= company_days:
+                    items.append(it)
+            if age(_broker_item(rows[-1], "company")) > company_days:
+                break
     except Exception as e:  # noqa: BLE001
         errors.append(f"종목 리포트: {e}")
-    try:
-        for it in parse_research_list(_fetch_html(BROKER_INDUSTRY_URL)):
-            is_bio = it["industry"] in _INDUSTRY_TYPES or any(k in it["title"] for k in _INDUSTRY_TITLE_KEYS)
-            if is_bio and within(it, industry_days):
-                items.append({**it, "kind": "산업"})
+    try:  # 산업: 제약·바이오 관련만
+        for page in range(1, 4):
+            rows = _broker_rows("industry", page)
+            if not rows:
+                break
+            for x in rows:
+                it = _broker_item(x, "industry")
+                is_bio = any(k in it["industry"] for k in _INDUSTRY_TYPES) or any(k in it["title"] for k in _INDUSTRY_TITLE_KEYS)
+                if is_bio and age(it) <= industry_days:
+                    items.append(it)
+            if age(_broker_item(rows[-1], "industry")) > industry_days:
+                break
     except Exception as e:  # noqa: BLE001
         errors.append(f"산업 리포트: {e}")
     if not items and errors:
@@ -484,6 +525,19 @@ def broker_reports(limit=5, company_days=60, industry_days=7):
 
 
 def broker_debug(q="", w=700):
+    """진단: JSON API 응답 확인."""
+    out = {}
+    for kind in ("company", "industry"):
+        try:
+            rows = _broker_rows(kind, 1)
+            out[kind] = {"n": len(rows), "first": rows[:1], "last": rows[-1:] if rows else []}
+        except Exception as e:  # noqa: BLE001
+            out[kind] = {"error": str(e)}
+    out["inds"] = sorted(_INDUSTRY_TYPES)
+    return out
+
+
+def _broker_debug_old(q="", w=700):
     """증권사 리포트 수집 진단: 각 페이지의 HTTP 상태·길이·파싱 건수·앞부분을 돌려준다 (/api/broker-debug)."""
     out = {}
     for name, url in (("company", BROKER_COMPANY_URL), ("industry", BROKER_INDUSTRY_URL)):
