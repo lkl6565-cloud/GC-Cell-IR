@@ -997,6 +997,7 @@
                 'foodnews.co.kr': '식품저널' };
             const press = (p, ko) => {
                 const h = String(p || '').replace(/^www\./, '').toLowerCase();
+                if (ko) return ko;  // 해당 언론사 홈페이지의 사이트명(정확)을 우선, 조회 실패 시 아래 매핑표
                 if (PRESS[h]) return PRESS[h];
                 const k = Object.keys(PRESS).find((x) => h.endsWith('.' + x));
                 return k ? PRESS[k] : (/[가-힣]/.test(h) ? p : (ko || h.split('.')[0]));
