@@ -407,6 +407,32 @@ def nbi_news(limit=3, exclude=None):
     return out
 
 
+# ---------- 업계 키워드 당일 뉴스 (세포치료제·CAR-T·NK세포·CDMO) ----------
+BIO_KEY_QUERIES = ["세포치료제", "CAR-T", "NK세포", "CDMO"]
+_BIO_KEY_RE = re.compile(r"세포\s?치료|CAR[-\s]?T|카티|NK\s?세포|CDMO", re.I)
+
+
+def bio_keyword_news(limit=3, exclude=None):
+    """세포치료제·CAR-T·NK세포·CDMO 키워드가 제목에 있는 '오늘(KST) 날짜' 기사만. 당일 기사가 없으면 빈 목록."""
+    today = datetime.now(KST).strftime("%Y-%m-%d")
+    ex = {_norm_title(x.get("title")) for x in (exclude or [])}
+    try:
+        pool = naver_news(BIO_KEY_QUERIES, 40, keep=lambda t: bool(_BIO_KEY_RE.search(t)))
+    except Exception as e:  # noqa: BLE001
+        print(f"[경고] 업계 키워드 뉴스 실패: {e}")
+        return []
+    out, seen = [], set()
+    for x in pool:
+        t = _norm_title(x["title"])
+        if x.get("date") != today or t in ex or t in seen:
+            continue
+        seen.add(t)
+        out.append(x)
+        if len(out) >= limit:
+            break
+    return out
+
+
 # ---------- 증권사 리포트 (네이버 증권 리서치 = FnGuide·각 증권사 공개 리포트) ----------
 # 지씨셀 종목 리포트 + 제약·바이오 산업 리포트. 서버 렌더링 HTML 을 읽는다 (로그인 불필요).
 # 사이트 개편으로 CSS 클래스 접두어가 바뀌어도 되도록 접미어(_title, _date ...)만 보고 찾는다.

@@ -129,7 +129,9 @@ def build_payload():
     # 뉴스(네이버·구글)는 키움 조회와 동시에 진행. 지씨셀 뉴스와 NBI 뉴스는 따로 가져오고, NBI 쪽에서 겹치는 기사는 제거
     def _news_pair():
         cn = _safe(ns.company_news, [], "지씨셀 뉴스", warnings)
-        return cn, _safe(lambda: ns.nbi_news(3, exclude=cn), [], "NBI 뉴스", warnings)
+        nb = _safe(lambda: ns.nbi_news(3, exclude=cn), [], "NBI 뉴스", warnings)
+        extra = _safe(lambda: ns.bio_keyword_news(3, exclude=cn + nb), [], "업계 키워드 뉴스", warnings)
+        return cn, (extra + nb)[:5]  # 당일 키워드 기사(세포치료제·CAR-T·NK세포·CDMO)를 앞에
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         f_news = pool.submit(_news_pair)
