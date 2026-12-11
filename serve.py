@@ -250,8 +250,8 @@ def api_analysis():
 
 
 @app.get("/api/broker-debug")
-def api_broker_debug():
-    return JSONResponse(content=ns.broker_debug())
+def api_broker_debug(q: str = "", w: int = 700):
+    return JSONResponse(content=ns.broker_debug(q, min(w, 3000)))
 
 
 @app.get("/data.json")

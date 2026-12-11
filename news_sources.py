@@ -483,7 +483,7 @@ def broker_reports(limit=5, company_days=60, industry_days=7):
     return items[:limit]
 
 
-def broker_debug():
+def broker_debug(q="", w=700):
     """증권사 리포트 수집 진단: 각 페이지의 HTTP 상태·길이·파싱 건수·앞부분을 돌려준다 (/api/broker-debug)."""
     out = {}
     for name, url in (("company", BROKER_COMPANY_URL), ("industry", BROKER_INDUSTRY_URL)):
@@ -491,7 +491,9 @@ def broker_debug():
             r = requests.get(url, timeout=12, headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "ko-KR,ko;q=0.9"})
             rows = parse_research_list(r.text)
             out[name] = {"status": r.status_code, "finalUrl": r.url, "len": len(r.text), "rows": len(rows),
-                         "sample": rows[:2], "head": r.text[:300]}
+                         "sample": rows[:2], "head": r.text[:300],
+                         "scripts": re.findall(r"<script[^>]*id=\"([^\"]+)\"", r.text)[:10],
+                         "ctx": [r.text[max(0, m.start() - w):m.start() + w] for m in list(re.finditer(re.escape(q), r.text))[:1]] if q else []}
         except Exception as e:  # noqa: BLE001
             out[name] = {"error": str(e)}
     return out
