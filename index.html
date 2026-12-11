@@ -870,19 +870,43 @@
                 const mm = x.match(/^(.{20,90}?[.다음임함])(\s|$)/);
                 return mm ? mm[1] : (x.length > 80 ? x.slice(0, 80) + '…' : x);
             };
-            const press = (p) => String(p || '').replace(/^www\./, '');
+            // 도메인 → 언론사명 (없으면 도메인 앞부분)
+            const PRESS = { 'hankyung.com': '한국경제', 'mk.co.kr': '매일경제', 'medipana.com': '메디파나', 'edaily.co.kr': '이데일리', 'yna.co.kr': '연합뉴스',
+                'news1.kr': '뉴스1', 'newsis.com': '뉴시스', 'chosun.com': '조선일보', 'donga.com': '동아일보', 'joongang.co.kr': '중앙일보', 'hani.co.kr': '한겨레',
+                'khan.co.kr': '경향신문', 'sedaily.com': '서울경제', 'fnnews.com': '파이낸셜뉴스', 'asiae.co.kr': '아시아경제', 'heraldcorp.com': '헤럴드경제',
+                'mt.co.kr': '머니투데이', 'etnews.com': '전자신문', 'dailypharm.com': '데일리팜', 'yakup.com': '약업신문', 'kpanews.co.kr': '약사공론',
+                'pharmnews.com': '팜뉴스', 'hitnews.co.kr': '히트뉴스', 'bosa.co.kr': '의학신문', 'doctorsnews.co.kr': '청년의사', 'monews.co.kr': '메디칼업저버',
+                'biospectator.com': '바이오스펙테이터', 'bioin.or.kr': 'BioIN', 'thebionews.net': '더바이오', 'edaily.co.kr ': '이데일리', 'newspim.com': '뉴스핌',
+                'sbs.co.kr': 'SBS', 'kbs.co.kr': 'KBS', 'mbn.co.kr': 'MBN', 'ytn.co.kr': 'YTN', 'zdnet.co.kr': '지디넷코리아', 'thebell.co.kr': '더벨',
+                'pinpointnews.co.kr': '핀포인트뉴스', 'thevaluenews.co.kr': '더밸류뉴스', 'chukkyung.co.kr': '축산경제신문', 'globale-conomic.com': '글로벌이코노믹',
+                'g-enews.com': '글로벌이코노믹', 'dailian.co.kr': '데일리안', 'ajunews.com': '아주경제', 'businesspost.co.kr': '비즈니스포스트', 'nocutnews.co.kr': '노컷뉴스',
+                'bizwatch.co.kr': '비즈워치', 'wowtv.co.kr': '한국경제TV', 'kmib.co.kr': '국민일보', 'segye.com': '세계일보', 'munhwa.com': '문화일보' };
+            const press = (p) => {
+                const h = String(p || '').replace(/^www\./, '').toLowerCase();
+                if (PRESS[h]) return PRESS[h];
+                const k = Object.keys(PRESS).find((x) => h.endsWith('.' + x));
+                return k ? PRESS[k] : (/[가-힣]/.test(h) ? p : h.split('.')[0]);
+            };
+            // 본문 요약 한 줄: 문장 단위로 80자 안팎에서 끊는다
+            const oneLine = (t, title) => {
+                let x = String(t || '').replace(/\s+/g, ' ').trim();
+                if (!x || x === String(title || '').trim()) return '';
+                const mm = x.match(/^(.{25,100}?[.다음임함요])(\s|$)/);
+                return mm ? mm[1] : (x.length > 90 ? x.slice(0, 90) + '…' : x);
+            };
+            const company = (d.companyNews || []).slice(0, 2), industry = (d.nbiNews || []).slice(0, 3);
+            const newsPick = [...company, ...industry].filter((n, i, arr) => arr.findIndex((y) => y.title === n.title) === i).slice(0, 3);
             const items = [
-                ...[...(d.companyNews || []).slice(0, 3), ...(d.nbiNews || []).slice(0, 2)]
-                    .map((n) => ({ date: n.date, who: press(n.publisher), title: n.title, url: n.linkUrl, sum: n.summary || '' })),
-                ...(d.brokerReports || []).slice(0, 4)
-                    .map((b) => ({ date: b.date, who: [b.press, b.analyst].filter(Boolean).join(' '), title: b.title, url: b.linkUrl, sum: brief(b.summary) })),
-            ].sort((x, y) => mmdd(y.date).localeCompare(mmdd(x.date)));
-            const itText = items.map((n) => `(${mmdd(n.date)}${n.who ? ', ' + n.who : ''})\n${n.title}${safeUrl(n.url) ? ' ▶ ' + n.url : ''}` + (n.sum ? `\n→ ${n.sum}` : '')).join('\n\n') || '최근 보도 없음';
+                ...newsPick.map((n) => ({ date: n.date, who: press(n.publisher), title: n.title, url: n.linkUrl, sum: oneLine(n.summary, n.title) })),
+                ...(d.brokerReports || []).slice(0, 3)
+                    .map((b) => ({ date: b.date, who: [b.press, b.analyst].filter(Boolean).join(' '), title: b.title, url: b.linkUrl, sum: oneLine(b.summary, b.title) })),
+            ];
+            const itText = items.map((n) => `(${mmdd(n.date)}, ${n.who || '-'}) ${n.title}${safeUrl(n.url) ? ' ▶ ' + n.url : ''}` + (n.sum ? `\n${n.sum}` : '')).join('\n\n') || '최근 보도 없음';
             const itHtml = items.map((n) => {
                 const t = esc(n.title);
                 const link = safeUrl(n.url) ? `<a href="${esc(n.url)}" style="color:#7b3f7b">${t}</a>` : t;
-                return `<div style="margin-top:10px"><div>(${esc(mmdd(n.date))}${n.who ? ', ' + esc(n.who) : ''})</div><div>${link}</div>` +
-                    (n.sum ? `<div><b>→</b> ${esc(n.sum)}</div>` : '') + '</div>';
+                return `<div style="margin-top:10px"><div>(${esc(mmdd(n.date))}, ${esc(n.who || '-')}) ${link}</div>` +
+                    (n.sum ? `<div style="color:#333">${esc(n.sum)}</div>` : '') + '</div>';
             }).join('') || '<div>최근 보도 없음</div>';
 
             const hist = s.history || [];

@@ -107,7 +107,9 @@ def naver_news(queries, limit=3, keep=None):
             except Exception:  # noqa: BLE001
                 dt = None
             host = urlparse(it.get("originallink") or link).netloc.removeprefix("www.")
-            out.append(_entry(dt, title, host or "네이버뉴스", link))
+            e = _entry(dt, title, host or "네이버뉴스", link)
+            e[1]["summary"] = unescape(re.sub(r"<[^>]+>", "", it.get("description", ""))).strip()  # 본문 요약용 (네이버 검색 결과 발췌)
+            out.append(e)
     return [x[1] for x in _newest(out)[:limit]]
 
 
