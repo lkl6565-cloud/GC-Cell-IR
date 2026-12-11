@@ -945,19 +945,41 @@ ${itHtml}
             return { text, html };
         }
 
+        // 서식(그림 포함) 복사. http 주소에서는 navigator.clipboard 가 막히므로, 화면 밖 편집 영역을 선택해 복사(execCommand)하는 방식으로 대체한다.
+        async function copyRichHtml(html, text) {
+            try {
+                if (window.isSecureContext && navigator.clipboard && window.ClipboardItem) {
+                    await navigator.clipboard.write([new ClipboardItem({
+                        'text/html': new Blob([html], { type: 'text/html' }),
+                        'text/plain': new Blob([text], { type: 'text/plain' }),
+                    })]);
+                    return true;
+                }
+            } catch (e) { /* 아래 대체 방식 */ }
+            try {
+                const box = document.createElement('div');
+                box.contentEditable = 'true';
+                box.style.cssText = 'position:fixed;left:-99999px;top:0;width:900px;background:#fff;color:#111';
+                box.innerHTML = html;
+                document.body.appendChild(box);
+                const range = document.createRange();
+                range.selectNodeContents(box);
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+                const ok = document.execCommand('copy');
+                sel.removeAllRanges();
+                document.body.removeChild(box);
+                return ok;
+            } catch (e) { return false; }
+        }
+
         // 메일 앱 열기: mailto 는 그림·서식을 못 실으므로, 서식 본문(그래프 포함)을 클립보드에 복사한 뒤 빈 새 메일을 연다 → 본문에 Ctrl+V
         async function sendEmail() {
             const email = $('recipient-email').value.trim();
             const subject = $('email-subject').value;
             const { text, html } = buildReport();
-            let copied = false;
-            try {
-                await navigator.clipboard.write([new ClipboardItem({
-                    'text/html': new Blob([html], { type: 'text/html' }),
-                    'text/plain': new Blob([text], { type: 'text/plain' }),
-                })]);
-                copied = true;
-            } catch (e) { /* 복사 실패 시 아래에서 텍스트 본문으로 대체 */ }
+            const copied = await copyRichHtml(html, text);
             const body = copied ? '' : text;
             const link = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}` + (body ? `&body=${encodeURIComponent(body)}` : '');
             const tmp = document.createElement('a');
@@ -1001,15 +1023,8 @@ ${itHtml}
         // 하이퍼링크 본문 복사: 뉴스 제목에 링크가 걸린 서식 그대로 복사 -> 메일 본문에 붙여넣기(Ctrl+V)
         async function copyRichEmail() {
             const { text, html } = buildReport();
-            try {
-                await navigator.clipboard.write([new ClipboardItem({
-                    'text/html': new Blob([html], { type: 'text/html' }),
-                    'text/plain': new Blob([text], { type: 'text/plain' }),
-                })]);
-                alert('복사했습니다. 메일 본문에 붙여넣기(Ctrl+V) 하세요. 뉴스 제목에 링크가 걸려 있습니다.');
-            } catch (e) {
-                alert('복사에 실패했습니다. 브라우저 권한을 확인하거나 "메일 앱 열기"를 사용하세요.');
-            }
+            if (await copyRichHtml(html, text)) alert('복사했습니다. 메일 본문에 붙여넣기(Ctrl+V) 하세요. 그래프와 링크가 함께 붙습니다.');
+            else alert('복사에 실패했습니다. 미리보기 영역을 마우스로 드래그해 선택한 뒤 Ctrl+C 로 복사해 주세요.');
         }
 
         window.addEventListener('DOMContentLoaded', () => fetchLiveData(false));
